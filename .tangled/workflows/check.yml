@@ -10,19 +10,16 @@ image: almalinux10
 clone:
   depth: 50
 
-environment:
-  # check.sh defaults to a directory beside the checkout.
-  UV_PROJECT_ENVIRONMENT: /tmp/nx-venv
-
+# HOME is /workspace for every step.
 cache:
   - key: blood
     hash: [package.lock]
     fallback: true
-    paths: [/home/spindle-workflow/.cache/blood]
+    paths: [/workspace/.cache/blood]
   - key: uv
     hash: [tools/py/uv.lock]
     fallback: true
-    paths: [/home/spindle-workflow/.cache/uv]
+    paths: [/workspace/.cache/uv]
 
 steps:
   - name: Every commit of a pull request is signed off
@@ -35,10 +32,12 @@ steps:
   # zstd is what the cache is saved with.
   - name: Install system packages
     command: >-
-      echo "HOME=$HOME" &&
       sudo dnf install -y --setopt=install_weak_deps=False tar gzip unzip zstd clang lld llvm glibc-devel
       wayland-devel libxcb-devel libxkbcommon-devel freetype-devel harfbuzz-devel fontconfig-devel
   - name: Install Blood, wgpu-native, uv and bun
     command: sudo sh sandbox/toolchain.sh
   - name: Check
-    command: PATH="/opt/blood:$PATH" sh scripts/check.sh
+    command: |
+      set -e
+      PATH="/opt/blood:$PATH" sh scripts/check.sh
+      du -sh ~/.cache/* .blood target 2>/dev/null || true
