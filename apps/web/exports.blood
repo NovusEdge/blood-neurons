@@ -1,0 +1,193 @@
+/// Wasm exports for the browser host: the surface exports copied from `tools/ui-preview/frame.blood`
+/// (v0.0.23) plus the `nx_*` bridge and map-frame exports.
+///
+/// Bridge wire: the app queues fetches in an outbox that JS drains with `nx_take_requests` as records
+/// `[u32 id][u8 kind][u8 0][u16 0][u32 url_len][url][u64 offset][u64 length]`, little-endian, each
+/// padded to 4 bytes. Kind 1 is a range fetch; `length` 0 means the whole file. JS answers each with
+/// `nx_reply`, status 0 ok, 1 not found, 2 failed.
+namespace nx.web
+
+struct State {
+    model: Model
+    surface: ui.web.Surface<Msg>
+}
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    std.hot.box_new<State>(State {
+        model: Model {}
+        surface: ui.web.Surface.open<Msg>(width, height, reduced)
+    })
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool {
+    std.hot.try_box_drop<State>(handle)
+}
+
+@export("step_surface")
+pub fn step_surface(
+    handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32],
+) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, draw, on)
+    ui.web.write_header(h, mut header)
+}
+
+@export("edit_surface")
+pub fn edit_surface(
+    handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8],
+) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, draw, on)
+}
+
+// Reborrow `out` as `out[0u64..len]` so its scope ends before `defer` restores `s`
+// (all `Surface.copy_*` planes hold plain `Copy` values, never views into `s`).
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_text(mut out[0u64..len])
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_quads(mut out[0u64..len])
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_tris(mut out[0u64..len])
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_icons(mut out[0u64..len])
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_runs(mut out[0u64..len])
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_glyphs(mut out[0u64..len])
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_strokes(mut out[0u64..len])
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_images(mut out[0u64..len])
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_clips(mut out[0u64..len])
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_controls(mut out[0u64..len])
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_names(mut out[0u64..len])
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_surfaces(mut out[0u64..len])
+}
+
+@export("nx_requests_len")
+pub fn nx_requests_len(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    nx.wire.encoded_len(s.model.outbox).to_u32()
+}
+
+@export("nx_take_requests")
+pub fn nx_take_requests(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let n = nx.wire.encoded_len(s.model.outbox)
+    if out.len() < n { return 0u32 }
+    nx.wire.encode_requests(s.model.outbox, mut out[0u64..n])
+    s.model.outbox.clear()
+    n.to_u32()
+}
+
+@export("nx_reply")
+pub fn nx_reply(handle: u64, id: u32, status: u32, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.inbox.push(SpikeReply { id, status, data: data.to_vec() })
+    true
+}
+
+/// The canvas is never larger than 1920 x 1080, so a bad size from the host cannot exhaust memory.
+/// Returns 1 when the frame changed since the last call.
+@export("nx_render")
+pub fn nx_render(handle: u64, w: u32, h: u32) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let wide = std.num.min(w, 1920u32)
+    let high = std.num.min(h, 1080u32)
+    if wide == 0u32 || high == 0u32 { return 0u32 }
+    if s.model.frame.rendered && s.model.frame.w == wide && s.model.frame.h == high { return 0u32 }
+    nx.wire.render_points(mut s.model.frame, wide, high)
+    1u32
+}
+
+@export("nx_frame_copy")
+pub fn nx_frame_copy(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let n = s.model.frame.rgba.len()
+    if out.len() < n { return 0u32 }
+    for i in 0u64..n { out[i] = s.model.frame.rgba[i] }
+    n.to_u32()
+}

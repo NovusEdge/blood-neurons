@@ -1,0 +1,8 @@
+anomalyco/blood tag v0.0.23, pkg/ui/web/js/. SHA-256 of each file as fetched, before web/vendor/ui-web.patch.
+
+1763924f470cf185e3664046b4fc3b0dc7dcce6f6da2926d76f478080d4292e9  abi.js
+b15b8615350ac233ab4683d7dc1cffe09e19bb938b9bd2dbac726eed774de260  trap.js
+8be8991608d6307725a47dd97792fc27e83b834d60de2e35592cbc8a1c5228af  host.js
+32179fdb53d4eb597748ff8c8f00b2542c4fe3a924528a3a62f49ff55e92b5ee  window.js
+381adc86bd144bde684ca715c5eab2a8d8125617c6132640423836da9ef9fdf9  render.js
+4d91aab651ea47ae55c2888cb21154d05db535785e6ea256674937c2bc4b0cd3  editor.js

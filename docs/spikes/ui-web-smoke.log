@@ -1,0 +1,178 @@
+{
+ "1280x720@1": {
+  "slot": {
+   "slotId": 1,
+   "visible": true,
+   "overlay": false,
+   "rect": [
+    0,
+    80,
+    1248,
+    360
+   ],
+   "radii": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "clip": [
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  "map_backing": [
+   1248,
+   360
+  ],
+  "lit_pixels": 38153,
+  "status": "sha256 dc51c9546d5998caf68ce165eccafcb7db043b226364a7b2c99c31f3ae658735",
+  "log": [
+   "console warning: No available adapters.",
+   "console warning: Using Canvas 2D: No WebGPU adapter",
+   "range 206 bytes=100-199 bytes 100-199/4096"
+  ]
+ },
+ "events_map_over": "move 3 wheel 1 drag 1/5/1",
+ "timings": {
+  "wasm_bytes": 781564,
+  "imports": 0,
+  "step_surface_pointer_move_mean_ms": 0.03100000001490116,
+  "step_surface_resize_mean_ms": 0.015,
+  "nx_render_960x540_median_ms": 2.800000000745058
+ },
+ "slot_in_300px_surface": {
+  "slotId": 1,
+  "visible": true,
+  "overlay": false,
+  "rect": [
+   0,
+   80,
+   1248,
+   360
+  ],
+  "radii": [
+   0,
+   0,
+   0,
+   0
+  ],
+  "clip": [
+   0,
+   0,
+   0,
+   0
+  ]
+ },
+ "800x700@1": {
+  "slot": {
+   "slotId": 1,
+   "visible": true,
+   "overlay": false,
+   "rect": [
+    0,
+    80,
+    768,
+    360
+   ],
+   "radii": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "clip": [
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  "map_backing": [
+   768,
+   360
+  ],
+  "lit_pixels": 37138,
+  "status": "sha256 dc51c9546d5998caf68ce165eccafcb7db043b226364a7b2c99c31f3ae658735",
+  "log": [
+   "console warning: No available adapters.",
+   "console warning: Using Canvas 2D: No WebGPU adapter",
+   "range 206 bytes=100-199 bytes 100-199/4096"
+  ]
+ },
+ "1280x720@2": {
+  "slot": {
+   "slotId": 1,
+   "visible": true,
+   "overlay": false,
+   "rect": [
+    0,
+    80,
+    1248,
+    360
+   ],
+   "radii": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "clip": [
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  "map_backing": [
+   1920,
+   720
+  ],
+  "lit_pixels": 39435,
+  "status": "sha256 dc51c9546d5998caf68ce165eccafcb7db043b226364a7b2c99c31f3ae658735",
+  "log": [
+   "console warning: No available adapters.",
+   "console warning: Using Canvas 2D: No WebGPU adapter",
+   "range 206 bytes=100-199 bytes 100-199/4096"
+  ]
+ },
+ "800x700@2": {
+  "slot": {
+   "slotId": 1,
+   "visible": true,
+   "overlay": false,
+   "rect": [
+    0,
+    80,
+    768,
+    360
+   ],
+   "radii": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "clip": [
+    0,
+    0,
+    0,
+    0
+   ]
+  },
+  "map_backing": [
+   1536,
+   720
+  ],
+  "lit_pixels": 39215,
+  "status": "sha256 dc51c9546d5998caf68ce165eccafcb7db043b226364a7b2c99c31f3ae658735",
+  "log": [
+   "console warning: No available adapters.",
+   "console warning: Using Canvas 2D: No WebGPU adapter",
+   "range 206 bytes=100-199 bytes 100-199/4096"
+  ]
+ }
+}
+range sha256 ok
