@@ -31,9 +31,10 @@ pub struct Frame {
     w: u32,
     h: u32,
     rgba: Vec<u8>,
-    // Three channel sums per pixel. One hit adds at most 255, so u32 holds 16 million hits
-    // on one pixel.
-    priv acc: Vec<u32>,
+    // Red, green, blue and an always-zero fourth lane per pixel, so that one tap is one vector
+    // lane group. Sums saturate at 65535; the tonemap table is flat at 255 far below that, so
+    // the image is the one unbounded sums would give, in any order.
+    priv acc: Vec<u16>,
     // Indexed by point, valid for the first `projected` points. A culled point has depth < 0.
     priv screen_x: Vec<i32>,
     priv screen_y: Vec<i32>,
@@ -41,7 +42,7 @@ pub struct Frame {
     priv projected: u64,
     priv band_start: Vec<u64>,
     priv band_points: Vec<u32>,
-    priv kernels: Vec<u32>,
+    priv kernels: Vec<u16>,
     priv tone: Vec<u8>,
 }
 
@@ -51,7 +52,7 @@ pub fn Frame.new() -> Frame {
         w: 1u32,
         h: 1u32,
         rgba: Vec.filled(4u64, 0u8),
-        acc: Vec.filled(3u64, 0u32),
+        acc: Vec.filled(4u64, 0u16),
         screen_x: [],
         screen_y: [],
         depth: [],
@@ -73,7 +74,7 @@ pub fn Frame.resize(mut f: Frame, w: u32, h: u32) -> bool {
     f.w = width
     f.h = height
     f.rgba = Vec.filled(pixels * 4, 0u8)
-    f.acc = Vec.filled(pixels * 3, 0u32)
+    f.acc = Vec.filled(pixels * 4, 0u16)
     f.projected = 0u64
     true
 }

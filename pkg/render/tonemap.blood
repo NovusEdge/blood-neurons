@@ -18,8 +18,8 @@ fn tone_table() -> Vec<u8> {
     table
 }
 
-fn tone_of(table: [u8], acc: u32) -> u8 {
-    table[std.num.min(acc >> TONE_SHIFT, TONE_LEN - 1).to_u64()]
+fn tone_of(table: [u8], acc: u16) -> u8 {
+    table[std.num.min(acc.to_u32() >> TONE_SHIFT, TONE_LEN - 1).to_u64()]
 }
 
 fn tonemap(mut f: Frame) {
@@ -28,9 +28,9 @@ fn tonemap(mut f: Frame) {
     let acc = f.acc.view_of()
     let rgba = f.rgba.view_of_mut()
     for i in 0..pixels {
-        rgba[i * 4] = tone_of(table, acc[i * 3])
-        rgba[i * 4 + 1] = tone_of(table, acc[i * 3 + 1])
-        rgba[i * 4 + 2] = tone_of(table, acc[i * 3 + 2])
+        rgba[i * 4] = tone_of(table, acc[i * 4])
+        rgba[i * 4 + 1] = tone_of(table, acc[i * 4 + 1])
+        rgba[i * 4 + 2] = tone_of(table, acc[i * 4 + 2])
         rgba[i * 4 + 3] = 255u8
     }
 }

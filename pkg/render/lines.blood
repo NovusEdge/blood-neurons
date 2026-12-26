@@ -89,8 +89,8 @@ fn add_pixel(mut f: Frame, steep: bool, major: i64, minor: i64, color: Rgb, weig
     let column = if steep { minor } else { major }
     let row = if steep { major } else { minor }
     if column < 0 || column >= f.w.to_i64() || row < 0 || row >= f.h.to_i64() { return }
-    let at = (row.to_u64() * f.w.to_u64() + column.to_u64()) * 3
-    f.acc[at] = f.acc[at] + ((color.r.to_u32() * weight) >> 8)
-    f.acc[at + 1] = f.acc[at + 1] + ((color.g.to_u32() * weight) >> 8)
-    f.acc[at + 2] = f.acc[at + 2] + ((color.b.to_u32() * weight) >> 8)
+    let at = (row.to_u64() * f.w.to_u64() + column.to_u64()) * 4
+    f.acc[at] = f.acc[at].saturating_add(((color.r.to_u32() * weight) >> 8).to_u16())
+    f.acc[at + 1] = f.acc[at + 1].saturating_add(((color.g.to_u32() * weight) >> 8).to_u16())
+    f.acc[at + 2] = f.acc[at + 2].saturating_add(((color.b.to_u32() * weight) >> 8).to_u16())
 }

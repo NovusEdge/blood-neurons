@@ -108,6 +108,63 @@ test "a pile of points saturates at white" {
     assert pixel(f, 8u64, 8u64) == (255u8, 255u8, 255u8, 255u8)
 }
 
+// The sums one point leaves in a `width` by `height` band whose top is image row `first_row`.
+fn splat_one(width: u64, height: u64, first_row: u64, x: i32, y: i32, size: u8, kernels: [u16]) -> Vec<u16> {
+    let rows: Vec<u16> = Vec.filled(width * height * 4, 0u16)
+    let ids: Vec<u32> = [0u32]
+    let screen_x: Vec<i32> = [x]
+    let screen_y: Vec<i32> = [y]
+    let pts = Points {}
+    pts.push(Vec3 { x: 0.0, y: 0.0, z: 0.0 }, Rgb { r: 255u8, g: 128u8, b: 1u8 }, size)
+    splat_band(
+        mut rows.view_of_mut(),
+        width,
+        first_row,
+        ids.view_of(),
+        screen_x.view_of(),
+        screen_y.view_of(),
+        pts,
+        kernels,
+    )
+    rows
+}
+
+// The left and right edges take a scalar path and whole kernels a padded vector one; a band
+// edge cuts rows. All must agree with the same kernel drawn with room on every side.
+test "a clipped kernel is a window of the unclipped one" {
+    let kernels = kernel_table()
+    // Quarter pixels: every column that touches a 12 wide image, and both band edges.
+    for size in 0..3u8 {
+        for x in -16..64i32 {
+            for y in [1i32, 14i32, 17i32, 30i32, 47i32, 50i32] {
+                let cut = splat_one(12u64, 8u64, 4u64, x, y, size, kernels.view_of())
+                let whole = splat_one(40u64, 24u64, 0u64, x + 48, y, size, kernels.view_of())
+                for row in 0..8u64 {
+                    for at in 0..48u64 {
+                        assert cut[row * 48 + at] == whole[(row + 4) * 160 + 48 + at]
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "sums past 16 bits stay white" {
+    let f = frame(17u32, 17u32)
+    let p = Points {}
+    // 258 full hits are just past 65,535, where a wrapping sum would read dim again.
+    for _ in 0..258u64 {
+        p.push(Vec3 { x: 0.0, y: 0.0, z: 0.0 }, Rgb { r: 255u8, g: 255u8, b: 255u8 }, 0u8)
+    }
+    let line = Line {
+        a: at_pixel(f, 2.5, 8.5),
+        b: at_pixel(f, 14.5, 8.5),
+        color: Rgb { r: 255u8, g: 255u8, b: 255u8 },
+    }
+    render(mut f, front(), p, [line])
+    assert pixel(f, 8u64, 8u64) == (255u8, 255u8, 255u8, 255u8)
+}
+
 test "points behind the camera draw nothing" {
     let p = Points {}
     p.push(Vec3 { x: 0.0, y: 0.0, z: 100.0 }, Rgb { r: 255u8, g: 255u8, b: 255u8 }, 2u8)
