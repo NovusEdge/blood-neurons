@@ -3,7 +3,7 @@ namespace nx.wire
 test "request encoding matches the bridge layout" {
     let reqs = [SpikeRequest { id: 7u32, url: "seg/0000.bin", offset: 100u64, length: 100u64 }]
     let n = encoded_len(reqs)
-    assert n == 40u64
+    assert n == 44u64
     let out = Vec.filled<u8>(n, 0u8)
     encode_requests(reqs, mut out.items.slice_mut(0u64, n))
     assert out[0] == 7u8
