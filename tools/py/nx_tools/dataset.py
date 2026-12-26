@@ -210,11 +210,6 @@ def _check_lens(table, model, key, ctx):
 def _check_links(table, model, key, ctx):
     source = _column(table, "source").astype(np.int64)
     target = _column(table, "target").astype(np.int64)
-    for name in LINK_KINDS:
-        of_kind = _column(table, "kind") == name
-        low, high = np.minimum(source, target)[of_kind], np.maximum(source, target)[of_kind]
-        # A reversed pair usually sits in another shard, so the pairs are compared after all shards.
-        ctx["link_pairs"].setdefault(name, []).append((low.astype(np.uint64) << np.uint64(32)) | high.astype(np.uint64))
     weight = _column(table, "weight")
     kind = _column(table, "kind")
     errs = _check_shard_ids(source, "source", model, key)
@@ -226,7 +221,13 @@ def _check_links(table, model, key, ctx):
         errs.append(f"kind: must be one of {list(LINK_KINDS)}")
     if ((source >= model.neuron_count) | (target >= model.neuron_count)).any():
         return errs + [f"target or source: not below neuron_count {model.neuron_count}"]
-    gap = np.abs(model.layer_of[target] - model.layer_of[source])
+    # Ids ascend with the layer, so this is both "earlier layer first" and "lower id first" inside a layer. With the
+    # strict sort and the shard id check it also makes (source, target, kind) unique across shards.
+    backward = np.flatnonzero(source >= target)
+    if backward.size:
+        i = backward[0]
+        errs.append(f"direction: source {source[i]} must be below target {target[i]}")
+    gap = model.layer_of[target] - model.layer_of[source]
     far = np.flatnonzero(gap > ctx["link_window"])
     if far.size:
         i = far[0]
@@ -268,17 +269,6 @@ def _schema_differences(got: pa.Schema, want: pa.Schema) -> list[str]:
             errs.append(f"schema: column {expected.name}: type is {have.type}, expected {expected.type}")
         if have.nullable != expected.nullable:
             errs.append(f"schema: column {expected.name}: nullable is {have.nullable}, expected {expected.nullable}")
-    return errs
-
-
-def _repeated_pairs(link_pairs: dict) -> list[str]:
-    errs = []
-    for kind, chunks in link_pairs.items():
-        pairs = np.sort(np.concatenate(chunks))
-        repeated = pairs[1:][pairs[1:] == pairs[:-1]]
-        if repeated.size:
-            low, high = divmod(int(repeated[0]), 2**32)
-            errs.append(f"tables/links: pair: neurons {low} and {high} appear more than once with kind {kind}")
     return errs
 
 
@@ -364,8 +354,8 @@ def validate(root) -> list[str]:
         descriptor = json.loads((root / "descriptor.json").read_bytes())
         D.validate(descriptor)
         digest = D.descriptor_hash(descriptor)
-        if descriptor["meta"].get("hash", digest) != digest:
-            return ["descriptor.json: hash: meta.hash does not match the content"]
+        if descriptor["meta"].get("hash") != digest:
+            return ["descriptor.json: hash: meta.hash is missing or does not match the content"]
         model = _Model(descriptor)
     except Exception as e:
         return [f"descriptor.json: descriptor: {e}"]
@@ -374,7 +364,7 @@ def validate(root) -> list[str]:
         if manifest["schema"] != SCHEMA:
             return [f"manifest.json: schema: expected {SCHEMA}, got {manifest['schema']!r}"]
         ctx = {"descriptor_hash": digest, "link_window": manifest["params"]["link_window"],
-               "enums": manifest["enums"], "link_pairs": {}}
+               "enums": manifest["enums"]}
         if not isinstance(ctx["link_window"], int) or ctx["link_window"] < 0:
             return ["manifest.json: link_window: expected an int >= 0"]
         if not all(isinstance(v, list) for v in ctx["enums"].values()):
@@ -401,12 +391,15 @@ def validate(root) -> list[str]:
             if Path(rel).is_absolute() or ".." in Path(rel).parts:
                 errs.append(f"{rel}: path: must be relative and stay inside the dataset")
                 continue
-            listed.add((shard["table"], shard["layer"], shard["group"]))
+            key = (shard["table"], shard["layer"], shard["group"])
+            if key in listed:
+                errs.append(f"{rel}: manifest: shard listed twice")
+                continue
+            listed.add(key)
             errs += [f"{rel}: {e}" for e in _validate_shard(root, shard, model, ctx)]
         except Exception as e:
             errs.append(f"{rel}: unreadable: {e!r}")
 
-    errs += _repeated_pairs(ctx["link_pairs"])
     required = [(t, 0, 0) for t in MODEL_TABLES]
     required += [(t, *key) for key in model.ranges for t in ("neurons", "layout")]
     errs += [f"manifest.json: missing shard: table {t}, layer {layer}, group {group}"

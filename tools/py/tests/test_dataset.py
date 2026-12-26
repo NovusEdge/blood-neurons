@@ -105,12 +105,29 @@ def test_validator_checks_enum_values_against_their_labels(root):
     assert any("enum labels" in e for e in DS.validate(root))
 
 
-def test_validator_catches_a_pair_linked_from_both_ends(root):
-    # L00 already holds 0 -> 8. The reverse row lives in the other shard, and is strictly sorted there.
-    link = {"source": 8, "target": 0, "sign": 1, "weight": 0.5, "kind": "weights_only"}
-    rewrite(root, "tables/links/L01.arrow", pa.Table.from_pylist([link], schema=DS.SCHEMAS["links"]))
-    errs = DS.validate(root)
-    assert errs == ["tables/links: pair: neurons 0 and 8 appear more than once with kind weights_only"]
+@pytest.mark.parametrize("rel, source, target, kind", [
+    # The writer of L01 keeps the pair backwards: the later neuron as source.
+    ("tables/links/L01.arrow", 8, 0, "weights_only"),
+    ("tables/links/L00.arrow", 1, 0, "routing_weighted"),
+])
+def test_validator_catches_a_link_written_backwards(root, rel, source, target, kind):
+    link = {"source": source, "target": target, "sign": 1, "weight": 0.5, "kind": kind}
+    rewrite(root, rel, pa.Table.from_pylist([link], schema=DS.SCHEMAS["links"]))
+    assert f"{rel}: direction: source {source} must be below target {target}" in DS.validate(root)
+
+
+def test_validator_catches_a_shard_listed_twice(root):
+    manifest = json.loads((root / "manifest.json").read_text())
+    manifest["shards"].append(next(s for s in manifest["shards"] if s["table"] == "links"))
+    DS.write_manifest(root, manifest)
+    assert any("listed twice" in e for e in DS.validate(root))
+
+
+def test_validator_requires_the_descriptor_hash(root):
+    descriptor = json.loads((root / "descriptor.json").read_text())
+    del descriptor["meta"]["hash"]
+    (root / "descriptor.json").write_text(json.dumps(descriptor))
+    assert any("meta.hash is missing" in e for e in DS.validate(root))
 
 
 def test_validator_names_a_column_written_as_nullable(root):

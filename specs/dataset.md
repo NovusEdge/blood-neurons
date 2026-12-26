@@ -148,9 +148,9 @@ Sort: `source, target, kind`.
 | `weight` | float32 | finite magnitude, >= 0; the signed weight is `sign * weight` |
 | `kind` | utf8 | `weights_only` or `routing_weighted` |
 
-A pair of neurons appears at most once per `kind`, in either orientation.
+`source` is the neuron in the earlier layer and `target` the neuron in the later layer: the earlier neuron writes what the later one reads. When both are in one layer, `source` is the lower id. Because ids ascend with the layer, `source < target` in every row, and a (source, target) pair appears at most once per `kind`.
 
-The window rule: `|layer(target) - layer(source)| <= link_window` for every row, and a `weights_only` link never stays inside its layer. The target may be in an earlier or a later layer. Long-range links are not part of a dataset; the app computes them on demand into the overlay store.
+The window rule: `0 <= layer(target) - layer(source) <= link_window` for every row, and a `weights_only` link never stays inside its layer. Long-range links are not part of a dataset; the app computes them on demand into the overlay store.
 
 Example: `(0, 9, -1, 0.1, "weights_only")`.
 
@@ -250,11 +250,11 @@ The schema string is `nx.dataset/<major>`. A reader refuses any major it does no
 
 ## What the validator checks
 
-- `descriptor.json` is a valid descriptor and `meta.hash`, if present, matches it.
-- Manifest schema, `descriptor_hash`, `link_window`, the required shards.
+- `descriptor.json` is a valid descriptor and carries a `meta.hash` that matches it.
+- Manifest schema, `descriptor_hash`, `link_window`, the required shards, no shard listed twice.
 - Per shard: SHA-256 first (a mismatched file is not parsed), provenance, canonical path, then schema, row count, nulls and sort order.
 - Ids within the shard and below `neuron_count`; `neurons` rows equal to the descriptor's ranges.
-- Poles, token ids, vocab and lens references, link sign, weight, kind, window and repeated pairs, enum and boolean values, finite floats.
+- Poles, token ids, vocab and lens references, link direction, sign, weight, kind and window, enum and boolean values, finite floats.
 - Layout dtypes, shapes, `xy` range and cell range.
 
 It returns one string per broken rule, `<file>: <rule>: <detail>`, and never raises on a damaged file. It does not compare the parquet mirror, and it does not detect compressed bodies or dictionary deltas: the packer's Arrow reader has to refuse them.
