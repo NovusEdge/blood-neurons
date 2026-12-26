@@ -1,0 +1,81 @@
+namespace nx.native
+
+pub const USAGE: str = "usage: nx-native [--pack DIR | --registry FILE] [--size WxH] [--hud] [--bench FRAMES] [--take FILE --out DIR [--frame-hashes FILE]]"
+
+pub struct Args {
+    pub pack: Option<str>,
+    pub registry: Option<str>,
+    /// Window size in points.
+    pub w: u32,
+    pub h: u32,
+    pub hud: bool,
+    pub bench: Option<u64>,
+    pub take: Option<str>,
+    pub out: Option<str>,
+    pub frame_hashes: Option<str>,
+}
+
+@derive(Show)
+pub struct BadArgs { pub why: str }
+
+pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
+    let a = Args {
+        pack: .None,
+        registry: .None,
+        w: 1280u32,
+        h: 720u32,
+        hud: false,
+        bench: .None,
+        take: .None,
+        out: .None,
+        frame_hashes: .None,
+    }
+    let i = 0u64
+    while i < args.len() {
+        let flag = args[i].clone()
+        if flag == "--hud" {
+            a.hud = true
+            i += 1u64
+            continue
+        }
+        if i + 1u64 == args.len() { fail BadArgs { why: "$flag needs a value" } }
+        let value = args[i + 1u64].clone()
+        match flag {
+            "--pack" => a.pack = .Some(value),
+            "--registry" => a.registry = .Some(value),
+            "--take" => a.take = .Some(value),
+            "--out" => a.out = .Some(value),
+            "--frame-hashes" => a.frame_hashes = .Some(value),
+            "--size" => {
+                let (w, h) = parse_size(value)?
+                a.w = w
+                a.h = h
+            }
+            "--bench" => a.bench = .Some(positive(flag, value)?),
+            _ => fail BadArgs { why: "unknown option $flag" },
+        }
+        i += 2u64
+    }
+    if a.pack.is_some() && a.registry.is_some() { fail BadArgs { why: "--pack and --registry exclude each other" } }
+    if a.take.is_some() && a.bench.is_none() && a.out.is_none() && a.frame_hashes.is_none() {
+        fail BadArgs { why: "--take needs --out DIR or --frame-hashes FILE" }
+    }
+    a
+}
+
+fn positive(flag: str, value: str) -> u64 fails { BadArgs } {
+    let n = try { std.num.parse_u64(value)? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail BadArgs { why: "$flag: $value is not a number" },
+    }
+    if n == 0u64 { fail BadArgs { why: "$flag must be above zero" } }
+    n
+}
+
+fn parse_size(value: str) -> (u32, u32) fails { BadArgs } {
+    let parts = value.split("x")
+    if parts.len() != 2u64 { fail BadArgs { why: "--size is WIDTHxHEIGHT, got $value" } }
+    let w = positive("--size", parts[0u64])?
+    let h = positive("--size", parts[1u64])?
+    if w > std.u32.MAX.to_u64() || h > std.u32.MAX.to_u64() { fail BadArgs { why: "--size is out of range: $value" } }
+    (w.to_u32(), h.to_u32())
+}

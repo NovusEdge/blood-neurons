@@ -1,0 +1,126 @@
+namespace nx.native
+
+@derive(Show)
+pub struct HostError { pub why: str }
+
+/// One take being played: the app, its scene and the CPU map frame.
+struct Player {
+    take: nx.app.Take,
+    /// Directory that answers the take's pack URL.
+    root: str,
+    s: nx.app.State,
+    scene: nx.app.Scene,
+    frame: nx.render.Frame,
+    cursor: u64,
+}
+
+fn read_take(path: str) -> nx.app.Take needs { std.sys.Fs } fails { HostError } {
+    try { nx.app.parse_take(std.sys.Fs.read(path)?.view_of())? } catch {
+        std.sys.IoError { kind, .. } => fail HostError { why: "$path: ${kind}" },
+        nx.app.CommandJsonError { path: at, why } => fail HostError { why: "$path: $at: $why" },
+    }
+}
+
+/// `pack` overrides the directory the take names.
+fn Player.open(path: str, pack: Option<str>) -> Player needs { std.sys.Fs } fails { HostError } {
+    let take = read_take(path)?
+    let root = match pack {
+        .Some(dir) => dir.clone(),
+        .None => take.pack.clone(),
+    }
+    let frame = nx.render.Frame.new()
+    let (w, h) = fit_size(take.w.to_f32(), take.h.to_f32())
+    let _ = frame.resize(w, h)
+    Player { take, root, s: nx.app.State.new(.Native), scene: nx.app.Scene {}, frame, cursor: 0u64 }
+}
+
+/// Plays frame `n` and renders its map. Call for frames in order from 0. A refused command is
+/// reported and the take goes on.
+fn Player.render(mut p: Player, n: u32) needs { nx.app.Platform, std.sys.Stdio } fails { HostError } {
+    let root = p.root.clone()
+    let outcomes = nx.app.step_take(mut p.s, p.take, n, mut p.cursor, { (mut s: nx.app.State) -> () => serve_dir(mut s, root) })
+    if p.s.phase is .Error { message } { fail HostError { why: "${p.root}: $message" } }
+    // A frame with a hole in it would hash and compare like any other.
+    for slot in p.s.map_slots {
+        if slot == .Failed { fail HostError { why: "${p.root}: a map chunk failed to load" } }
+    }
+    for i in 0..outcomes.len() {
+        if outcomes[i] is .Rejected { reason } { std.sys.Stdio.eprintln("frame $n: $reason") }
+    }
+    draw_map_frame(mut p.scene, mut p.frame, p.s)
+}
+
+/// Answers the queued requests, reading the take's pack URL from `root`.
+fn serve_dir(mut s: nx.app.State, root: str) needs { nx.app.Platform } {
+    let requests = std.mem.take(mut s.outbox)
+    for r in move requests {
+        let request = match move r {
+            .Read { id, url, offset, length } => nx.app.Request.Read { id, url: url.replace(s.pack_url, root), offset, length },
+            other => other,
+        }
+        if nx.app.Platform.submit(move request) is .Some(reply) { s.inbox.push(move reply) }
+    }
+}
+
+/// Rebuilds the scene if the state moved and renders it into `frame`, whose size the caller set.
+fn draw_map_frame(mut scene: nx.app.Scene, mut frame: nx.render.Frame, s: nx.app.State) {
+    nx.app.build_scene(mut scene, s, nx.app.POINT_BUDGET_NATIVE)
+    splat(mut frame, scene, s)
+}
+
+fn splat(mut frame: nx.render.Frame, scene: nx.app.Scene, s: nx.app.State) {
+    frame.reserve_points(scene.pts.pos.len())
+    nx.render.render(mut frame, s.cam, scene.pts, scene.lines.view_of())
+}
+
+/// The SHA-256 of the CPU map frame of every frame of the take.
+fn take_hashes(take: str, root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { HostError } {
+    provide { DiskPlatform } {
+        let p = Player.open(take, .Some(root.clone()))?
+        let hashes: Vec<str> = Vec.new()
+        for n in 0u32..p.take.frames {
+            p.render(n)?
+            hashes.push(nx.render.frame_sha256(p.frame))
+        }
+        hashes
+    }
+}
+
+/// `--take`: writes `f%05d.rgba` map frames into `out`, or, when `hashes` is given, one
+/// `frame sha256` line per frame into it and no images.
+fn write_take(take: str, pack: Option<str>, out: Option<str>, hashes: Option<str>) needs { nx.app.Platform, std.sys.Fs, std.sys.Stdio } fails { HostError } {
+    if hashes is .Some(file) {
+        let root = match pack {
+            .Some(dir) => dir.clone(),
+            .None => read_take(take)?.pack.clone(),
+        }
+        let all = take_hashes(take, root)?
+        let lines = std.bytes.Bytes.new()
+        for n in 0..all.len() { lines.push_str("$n ${all[n]}\n") }
+        write_bytes(file, lines.view_of())?
+        std.sys.Stdio.eprintln("take: ${all.len()} frame hashes")
+        return
+    }
+    let .Some(dir) = out else { fail HostError { why: "--take needs --out DIR or --frame-hashes FILE" } }
+    try { std.sys.Fs.make_dir_all(dir)? } catch {
+        std.sys.IoError { kind, .. } => fail HostError { why: "$dir: ${kind}" },
+    }
+    let p = Player.open(take, pack)?
+    for n in 0u32..p.take.frames {
+        p.render(n)?
+        write_bytes(std.path.join(dir, "f${padded5(n)}.rgba"), p.frame.rgba.view_of())?
+    }
+    std.sys.Stdio.eprintln("take: ${p.take.frames} frames at ${p.frame.w}x${p.frame.h}")
+}
+
+fn write_bytes(path: str, bytes: [u8]) needs { std.sys.Fs } fails { HostError } {
+    try { std.sys.Fs.write_atomic(path, bytes)? } catch {
+        std.sys.IoError { kind, .. } => fail HostError { why: "$path: ${kind}" },
+    }
+}
+
+fn padded5(n: u32) -> str {
+    let digits = "$n"
+    if digits.len() >= 5u64 { return digits }
+    "${"0".repeat(5u64 - digits.len())}$digits"
+}

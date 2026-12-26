@@ -1,0 +1,87 @@
+namespace nx.native
+
+const TINY: str = "specs/fixtures/pack/tiny_zstd"
+
+test "disk platform reads ranges and refuses past the end" {
+    provide { std.sys.Host, DiskPlatform } {
+        let seg = "specs/fixtures/pack/tiny_none/seg/0000.bin"
+        let size = std.sys.Fs.read(seg)?.len()
+        let ok = nx.app.Platform.submit(.Read { id: 1u32, url: seg, offset: 8u64, length: 8u64 })
+        // `url` took the string.
+        let seg = "specs/fixtures/pack/tiny_none/seg/0000.bin"
+        let bytes = std.sys.Fs.read(seg)?
+        // The bytes at the offset, not the first eight.
+        assert ok is .Some(a) && a.status == .Ok && a.data.len() == 8u64 && a.data[0u64] == bytes[8u64]
+        let past = nx.app.Platform.submit(.Read { id: 2u32, url: seg, offset: size, length: 8u64 })
+        assert past is .Some(b) && b.status == .Failed
+        let missing = nx.app.Platform.submit(.Read { id: 3u32, url: "specs/fixtures/pack/none.bin", offset: 0u64, length: 0u64 })
+        assert missing is .Some(c) && c.status == .NotFound
+    }
+}
+
+test "argument parsing" {
+    let a = parse_args(["--pack", "/p", "--size", "640x360", "--hud"])?
+    assert a.pack == .Some("/p") && a.w == 640u32 && a.h == 360u32 && a.hud
+    let bad = try parse_args(["--size", "0x-3"])
+    assert bad.is_err()
+    let huge = parse_args(["--size", "7680x4320"])?
+    assert huge.w == 7680u32                                // the window may be large; Frame.resize clamps the render size
+    // Without a destination the take would render and write nothing.
+    let nowhere = try parse_args(["--take", "t.json"])
+    assert nowhere.is_err()
+}
+
+test "tiny take renders the same frames twice" {
+    provide { std.sys.Host } {
+        let a = take_hashes("replay/tiny_orbit.json", TINY)?
+        let b = take_hashes("replay/tiny_orbit.json", TINY)?
+        assert a == b
+        assert a.len() == 90u64
+        // The take first orbits on frame 10: a blank map, or a command applied a frame early or
+        // late, breaks one of these.
+        assert a[9u64] == a[5u64]
+        assert a[10u64] != a[9u64]
+    }
+}
+
+test "the frame keeps the slot's aspect ratio inside the render clamp" {
+    assert fit_size(1920.0, 1200.0) == (1152u32, 720u32)
+    assert fit_size(3840.0, 1100.0) == (1280u32, 366u32)
+    assert fit_size(800.0, 600.0) == (800u32, 600u32)
+    assert fit_size(0.0, 0.0) == (1u32, 1u32)
+}
+
+test "a pointer on an upscaled map is scaled to frame pixels" {
+    let slot = ui.Rect { x: 0.0, y: 44.0, w: 1920.0, h: 1200.0 }
+    assert to_frame_px(960.0, 600.0, slot, 1152u32, 720u32) == (576.0, 360.0)
+}
+
+fn loaded_host() -> Host needs { nx.app.Platform } {
+    let h = new_host(Args {
+        pack: .None, registry: .None, w: 1280u32, h: 720u32, hud: false,
+        bench: .None, take: .None, out: .None, frame_hashes: .None,
+    })
+    let _ = nx.app.apply(mut h.s, .OpenPack { url: TINY })
+    settle(mut h.s)
+    h
+}
+
+// `track` before `to_commands` would make every orbit zero.
+test "a drag orbits by the pointer's movement" {
+    provide { std.sys.Host, DiskPlatform } {
+        let h = loaded_host()
+        let yaw = h.s.cam.yaw
+        on_view(mut h, .DragStart { x: 100.0, y: 100.0 })
+        on_view(mut h, .Drag { x: 140.0, y: 100.0 })
+        assert std.f32.abs(h.s.cam.yaw - yaw - 0.2) < 0.0001
+    }
+}
+
+test "picking a hit both selects the neuron and starts the flight to it" {
+    provide { std.sys.Host, DiskPlatform } {
+        let h = loaded_host()
+        on_view(mut h, .PickNeuron { id: 9u32 })
+        assert h.s.selected == .Some(9u32)
+        assert h.s.cam_goal.is_some()
+    }
+}
