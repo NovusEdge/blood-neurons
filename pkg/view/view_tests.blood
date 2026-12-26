@@ -5,11 +5,12 @@ const VW: f32 = 1280.0
 const VH: f32 = 720.0
 
 /// The UI in a headless window, recording the messages its input produced.
-struct Harness { s: nx.app.State, u: UiState, got: Vec<ViewMsg> }
+struct Harness { s: nx.app.State, u: UiState, got: Vec<ViewMsg>, sent: Vec<nx.app.Command> = Vec.new() }
 
 fn harness_draw(a: Harness, mut v: ui.View<ViewMsg>) { draw(a.s, a.u, .Surface, mut v) }
 
 fn harness_on(mut a: Harness, move m: ViewMsg, move cmds: ui.Cmds<ViewMsg>) -> ui.Cmds<ViewMsg> {
+    for c in move to_commands(a.s, a.u, m) { a.sent.push(move c) }
     track(mut a.u, m)
     a.got.push(move m)
     cmds
@@ -162,8 +163,76 @@ test "a long drag on the map orbits and does not click; a press that stays does"
     }
 }
 
-// A drag that reached the map would orbit it while a slider is being moved.
-test "a drag on the settings panel changes a setting and never reaches the map" {
+// The rail and its flyout lie over the map, so whatever they let through moves the camera.
+const RAIL_X: f32 = 28.0
+/// The window y of the rail's top: it is centred on the map.
+const RAIL_TOP: f32 = TOPBAR_H + (VH - TOPBAR_H - RAIL_H) / 2.0
+
+fn drag(mut w: ui.Scene<ViewMsg>, mut a: Harness, x: f32, y: f32) {
+    send(mut w, mut a, .Down { x, y })
+    frame(mut w, a)
+    send(mut w, mut a, .Move { x: x + 90.0, y: y + 10.0 })
+    frame(mut w, a)
+    send(mut w, mut a, .Up { x: x + 90.0, y: y + 10.0 })
+    frame(mut w, a)
+}
+
+fn click(mut w: ui.Scene<ViewMsg>, mut a: Harness, x: f32, y: f32) {
+    send(mut w, mut a, .Down { x, y })
+    send(mut w, mut a, .Up { x, y })
+    frame(mut w, a)
+}
+
+/// Anything that moves the camera or selects. A press that a button holds still reports where the
+/// pointer is once it leaves the rail, which only moves the hover.
+fn reached_map(got: [ViewMsg]) -> bool {
+    let seen = kinds(got)
+    seen.contains("start") || seen.contains("drag") || seen.contains("click") || seen.contains("wheel")
+}
+
+test "the rail's Pan tool makes a map drag pan, and Orbit turns it back" {
+    provide { std.sys.Host } {
+        let a = Harness { s: opened()?, u: UiState {}, got: Vec.new() }
+        let w = ui.Scene.open<ViewMsg>(256u64, VW, VH)
+        w.prefer(.Instant)
+        frame(mut w, a)
+
+        click(mut w, mut a, RAIL_X, RAIL_TOP + 52.0)
+        a.sent.clear()
+        drag(mut w, mut a, 400.0, 300.0)
+        assert !a.sent.is_empty()
+        for i in 0..a.sent.len() { assert a.sent[i] is .Pan { .. } }
+
+        click(mut w, mut a, RAIL_X, RAIL_TOP + 20.0)
+        a.sent.clear()
+        drag(mut w, mut a, 400.0, 300.0)
+        assert !a.sent.is_empty()
+        for i in 0..a.sent.len() { assert a.sent[i] is .Orbit { .. } }
+    }
+}
+
+test "drags and wheel steps on the rail never reach the map" {
+    provide { std.sys.Host } {
+        let a = Harness { s: opened()?, u: UiState {}, got: Vec.new() }
+        let w = ui.Scene.open<ViewMsg>(256u64, VW, VH)
+        w.prefer(.Instant)
+        frame(mut w, a)
+
+        // Every few points down the rail: buttons, separators and the padding round them.
+        let y = RAIL_TOP + 1.0
+        while y < RAIL_TOP + RAIL_H {
+            a.got.clear()
+            send(mut w, mut a, .Move { x: RAIL_X, y })
+            assert a.got.is_empty()
+            send(mut w, mut a, .Wheel { x: RAIL_X, y, dy: -36.0 })
+            drag(mut w, mut a, RAIL_X, y)
+            assert !reached_map(a.got)
+            y += 7.0
+        }
+    }
+}
+
+test "a drag on the settings flyout changes a setting and never reaches the map" {
     provide { std.sys.Host } {
         let a = Harness { s: opened()?, u: UiState { settings: true }, got: Vec.new() }
         let w = ui.Scene.open<ViewMsg>(256u64, VW, VH)
@@ -171,22 +240,42 @@ test "a drag on the settings panel changes a setting and never reaches the map" 
         frame(mut w, a)
 
         let changed = false
-        // Down the panel in steps finer than a slider is high.
-        let y = TOPBAR_H + 4.0
-        while y < 400.0 {
-            send(mut w, mut a, .Down { x: VW - 250.0, y })
-            send(mut w, mut a, .Move { x: VW - 100.0, y })
-            send(mut w, mut a, .Up { x: VW - 100.0, y })
+        // Down the middle of the flyout, in steps finer than a slider is high.
+        let mid = TOPBAR_H + (VH - TOPBAR_H) / 2.0
+        let y = mid - 110.0
+        while y < mid + 110.0 {
+            a.got.clear()
+            send(mut w, mut a, .Wheel { x: 150.0, y, dy: -36.0 })
+            drag(mut w, mut a, 150.0, y)
             for i in 0..a.got.len() {
                 if a.got[i] is .Cmd { c } && c is .SetLook { .. } { changed = true }
             }
-            let seen = kinds(a.got)
-            assert !seen.contains("start") && !seen.contains("drag") && !seen.contains("click")
-            a.got.clear()
-            frame(mut w, a)
+            assert !reached_map(a.got)
             y += 8.0
         }
         assert changed
+    }
+}
+
+test "O and H pick the drag tool, but not while the search field has focus" {
+    provide { std.sys.Host } {
+        let a = Harness { s: opened()?, u: UiState {}, got: Vec.new() }
+        let w = ui.Scene.open<ViewMsg>(256u64, VW, VH)
+        w.prefer(.Instant)
+        frame(mut w, a)
+        send(mut w, mut a, .Key { key: .Char { ch: 'h' } })
+        assert a.u.pan_mode
+        send(mut w, mut a, .Key { key: .Char { ch: 'o' } })
+        assert !a.u.pan_mode
+
+        send(mut w, mut a, .Focus { id: ui.key("app").child("topbar").child("search") })
+        frame(mut w, a)
+        send(mut w, mut a, .Key { key: .Char { ch: 'h' } })
+        frame(mut w, a)
+        assert !a.u.pan_mode
+        a.u.pan_mode = true
+        send(mut w, mut a, .Key { key: .Char { ch: 'o' } })
+        assert a.u.pan_mode
     }
 }
 
@@ -259,12 +348,12 @@ test "an enum stat shows its string" {
 test "in pan mode a drag pans with the pointer and does not orbit" {
     let s = nx.app.State.new(.Native)
     let u = UiState {}
-    track(mut u, .TogglePan)
+    track(mut u, .PickDrag { pan: true })
     track(mut u, .DragStart { x: 100.0, y: 100.0, height: 500.0 })
     let c = to_commands(s, u, .Drag { x: 150.0, y: 80.0 })
     assert c.len() == 1u64
     assert c[0] is .Pan { dx, dy } && dx == 0.1 && dy == -0.04
-    track(mut u, .TogglePan)
+    track(mut u, .PickDrag { pan: false })
     assert to_commands(s, u, .Drag { x: 150.0, y: 80.0 })[0] is .Orbit { .. }
 }
 

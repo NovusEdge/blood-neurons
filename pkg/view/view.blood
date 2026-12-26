@@ -30,7 +30,7 @@ pub enum ViewMsg {
     Draft { text: str }
     ToggleHud
     /// Whether a left drag pans or orbits.
-    TogglePan
+    PickDrag { pan: bool }
     /// Fly to the selected neuron, or home when there is none.
     Recentre
     /// Swallows a key.
@@ -50,14 +50,13 @@ pub struct UiState {
     drag_last: Option<(f32, f32)> = .None,
     drag_height: f32 = 0.0,
     pan_mode: bool = false,
-    /// The settings panel takes the neuron panel's place beside the map, so that nothing done
-    /// on it can reach the map.
+    /// Whether the settings flyout is open over the map.
     settings: bool = false,
 }
 
 /// Where the map sits in a `vw` by `vh` window. The host renders a frame of this size.
 pub fn map_rect(s: nx.app.State, u: UiState, vw: f32, vh: f32) -> ui.Rect {
-    let panel = if s.selected.is_some() || u.settings { PANEL_W } else { 0.0 }
+    let panel = if s.selected.is_some() { PANEL_W } else { 0.0 }
     ui.Rect { x: 0.0, y: TOPBAR_H, w: std.f32.max(vw - panel, 1.0), h: std.f32.max(vh - TOPBAR_H, 1.0) }
 }
 
@@ -97,7 +96,7 @@ pub fn to_commands(s: nx.app.State, u: UiState, m: ViewMsg) -> Vec<nx.app.Comman
             out.push(.FlyToNeuron { id })
             out.push(.Select { id: .Some(id) })
         }
-        .DragStart { .. } | .Draft { .. } | .ToggleHud | .TogglePan | .Nothing | .ToggleSettings => {},
+        .DragStart { .. } | .Draft { .. } | .ToggleHud | .PickDrag { .. } | .Nothing | .ToggleSettings => {},
     }
     out
 }
@@ -110,7 +109,7 @@ pub fn track(mut u: UiState, m: ViewMsg) {
             u.drag_height = height
         }
         .Drag { x, y } => u.drag_last = .Some((x, y)),
-        .TogglePan => u.pan_mode = !u.pan_mode,
+        .PickDrag { pan } => u.pan_mode = pan,
         .ToggleSettings => u.settings = !u.settings,
         .Draft { text } => u.query_draft = text.clone(),
         .ToggleHud => u.hud = !u.hud,
@@ -149,8 +148,16 @@ pub fn draw(s: nx.app.State, u: UiState, map: MapSlot, mut v: ui.View<ViewMsg>) 
     v.key(.Right, ui.Mods {}, .Cmd { c: nx.app.Command.Pan { dx: -PAN_STEP, dy: 0.0 } })
     v.key(.Up, ui.Mods {}, .Cmd { c: nx.app.Command.Pan { dx: 0.0, dy: PAN_STEP } })
     v.key(.Down, ui.Mods {}, .Cmd { c: nx.app.Command.Pan { dx: 0.0, dy: -PAN_STEP } })
-    v.key(.Char { ch: 'p' }, ui.Mods {}, .TogglePan)
-    v.key(.Char { ch: 'P' }, ui.Mods { shift: true }, .TogglePan)
+    // A focused field takes characters ahead of these.
+    let drag_keys: [(ui.KeyIn, ui.KeyIn, bool); 3] = [
+        (.Char { ch: 'o' }, .Char { ch: 'O' }, false),
+        (.Char { ch: 'h' }, .Char { ch: 'H' }, true),
+        (.Char { ch: 'p' }, .Char { ch: 'P' }, true),
+    ]
+    for (lower, upper, pan) in drag_keys {
+        v.key(lower, ui.Mods {}, .PickDrag { pan })
+        v.key(upper, ui.Mods { shift: true }, .PickDrag { pan })
+    }
     v.key(.Char { ch: 'f' }, ui.Mods {}, .Recentre)
     v.key(.Char { ch: 'F' }, ui.Mods { shift: true }, .Recentre)
 
@@ -169,12 +176,11 @@ pub fn draw(s: nx.app.State, u: UiState, map: MapSlot, mut v: ui.View<ViewMsg>) 
                 draw_tooltip(s, area, mut v)
                 draw_results(s, mut v)
                 if u.hud { draw_hud(s, u, mut v) }
+                // Last, so they are over everything else on the map.
+                if u.settings { draw_flyout(s, area, mut v) }
+                draw_rail(u, area, mut v)
             })
-            if u.settings {
-                draw_settings(s, mut v)
-            } else if s.selected is .Some(id) {
-                draw_panel(s, id, mut v)
-            }
+            if s.selected is .Some(id) { draw_panel(s, id, mut v) }
         })
     })
 }

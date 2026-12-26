@@ -88,7 +88,8 @@ def shift(page, action):
 
 
 def check_pan(page, check):
-    """Pan mode drags the picture with the pointer, and an arrow key moves the camera its way."""
+    """The rail's Pan tool drags the picture with the pointer, and an arrow key moves the camera its
+    way."""
     x, y, w, h = page.evaluate(SLOT)
     # Framing leaves only a few percent of margin, and a point panned off screen drags the centre
     # the other way.
@@ -96,8 +97,7 @@ def check_pan(page, check):
     for _ in range(2):
         map_changes(page, lambda: click(page, zoom_out))
         page.wait_for_timeout(1000)
-    pan =page.get_by_role("button", name="Pan", exact=True)
-    click(page, pan)
+    click(page, page.get_by_role("button", name="Pan", exact=True))
 
     def drag():
         page.mouse.move(x + w / 2, y + h / 2)
@@ -108,7 +108,7 @@ def check_pan(page, check):
     moved = shift(page, drag)
     # A pan is exact at the target's depth only, and nearer points move further.
     check(12 < moved[0] < 40 and 4 < moved[1] < 22, f"a (24, 12) pan drag moved the picture by {moved}")
-    click(page, pan)
+    click(page, page.get_by_role("button", name="Orbit", exact=True))
     arrowed = shift(page, lambda: page.keyboard.press("ArrowRight"))
     check(arrowed[0] < -15 and abs(arrowed[1]) < 12, f"ArrowRight moved the picture by {arrowed}")
     try:
@@ -120,23 +120,24 @@ def check_pan(page, check):
 
 
 def check_settings(page, check):
-    """A slider changes the map while it is dragged, and nothing on the panel moves the camera."""
+    """A slider changes the map while it is dragged, and nothing on the flyout or the rail moves the
+    camera."""
     page.mouse.move(900, 10)
     page.wait_for_timeout(300)
     page.screenshot(path=OUT / "e2e-spheres.png")
     settings = page.get_by_role("button", name="Settings", exact=True)
-    map_changes(page, lambda: click(page, settings))
-    page.wait_for_timeout(500)
-    panel_x = page.evaluate(SLOT)[2]
-    page.screenshot(path=OUT / "e2e-settings.png")
+    slot = page.evaluate(SLOT)
+    click(page, settings)
+    page.get_by_role("button", name="Sphere", exact=True).wait_for(state="attached", timeout=5000)
+    check(page.evaluate(SLOT) == slot, "opening the flyout took room from the map")
     # The sliders have no mirror node; the style buttons under them do.
     style = page.get_by_role("button", name="Sphere", exact=True).bounding_box()
-    y = style["y"] - SIZE_SLIDER_ABOVE_STYLE
+    left, y = style["x"], style["y"] - SIZE_SLIDER_ABOVE_STYLE
 
     def drag_size():
-        page.mouse.move(panel_x + 80, y)
+        page.mouse.move(left + 72, y)
         page.mouse.down()
-        page.mouse.move(panel_x + 200, y, steps=6)
+        page.mouse.move(left + 192, y, steps=6)
 
     try:
         map_changes(page, drag_size)
@@ -146,17 +147,22 @@ def check_settings(page, check):
     page.wait_for_timeout(300)
     page.screenshot(path=OUT / "e2e-settings.png")
 
-    before = page.evaluate(PIXELS)
-    page.mouse.move(panel_x + 80, 600)
-    page.mouse.down()
-    page.mouse.move(panel_x + 200, 640, steps=6)
-    page.mouse.up()
-    page.mouse.wheel(0, 120)
-    page.wait_for_timeout(700)
-    check(page.evaluate(PIXELS) == before, "a drag or wheel on the settings panel moved the map")
+    rail = page.get_by_role("button", name="Orbit", exact=True).bounding_box()
+    # The flyout's "Style" heading, and the rail's first button.
+    for x0, y0 in [(left + 72, style["y"] - 18), (rail["x"] + 16, rail["y"] + 16)]:
+        page.mouse.move(x0, y0)
+        page.wait_for_timeout(300)
+        before = page.evaluate(PIXELS)
+        page.mouse.down()
+        page.mouse.move(x0 + 120, y0 + 20, steps=6)
+        page.mouse.up()
+        page.mouse.move(x0, y0)
+        page.mouse.wheel(0, 120)
+        page.wait_for_timeout(700)
+        check(page.evaluate(PIXELS) == before, f"a drag or wheel at {(x0, y0)} moved the map")
     click(page, page.get_by_role("button", name="Reset to defaults"))
     page.wait_for_timeout(300)
-    map_changes(page, lambda: click(page, settings))
+    click(page, settings)
     page.wait_for_timeout(500)
 
 
