@@ -138,3 +138,11 @@ test "each step of a take lands on its own frame" {
         assert frames[70u64].cam.target != frames[69u64].cam.target
     }
 }
+
+// Nothing else reads it until the real pack exists.
+test "the committed flythrough take matches the reader" {
+    provide { std.sys.Host } {
+        let take = parse_take(std.sys.Fs.read("replay/flythrough.json")?)?
+        assert take.frames == 600u32 && take.steps.len() > 200u64
+    }
+}
