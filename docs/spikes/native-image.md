@@ -7,7 +7,7 @@
 | Question | Answer |
 |---|---|
 | Q1 `replace_image` cost | Sandbox figures below. Laptop (the 2.5 ms p95 budget at 720p): waiting for the owner's run |
-| Q2 headless composited frames and `read_pixels` | Works. 1280x720: every pixel equals the uploaded buffer. 1920x1080: 660 of 2,073,600 pixels (0.03%) differ by 1 in one channel |
+| Q2 headless composited frames and `read_pixels` | Pass at 720p: every pixel equals the uploaded buffer. At 1080p 660 of 2,073,600 pixels (0.03%) differ by 1 in one channel, so D1 frame hashes and E1 goldens hash the CPU map frame and never the composited `read_pixels` frame, which is for video only |
 | Q3 does the sandbox binary run on the Arch laptop | Waiting for the owner's run. It needs glibc 2.38 (laptop: 2.44), and every `NEEDED` library is present in `/usr/lib` |
 | Q4 pointer move, drag and wheel on the image node | Yes for events posted with `Window.post_event` headless: move, drag start, move and end, and wheel all arrive with window coordinates. No rect overlay is needed. Real pointer input: owner's run |
 

@@ -15,4 +15,10 @@ test "render_points fills the frame" {
     let f = SpikeFrame {}
     render_points(mut f, 64u32, 32u32)
     assert f.rgba.len() == 64u64 * 32u64 * 4u64
+    let white = 0u64
+    for i in 0u64..64u64 * 32u64 {
+        if f.rgba[i * 4u64] == 255u8 { white += 1u64 }
+        assert f.rgba[i * 4u64 + 3u64] == 255u8
+    }
+    assert white > 0u64
 }

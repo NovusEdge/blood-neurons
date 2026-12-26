@@ -21,9 +21,18 @@ pub fn parse_size(s: str) -> Option<nx.frame.FrameSize> {
     }
 }
 
+@overflow(wrap)
+fn lcg_seed(frame: u64) -> u64 {
+    frame * 2654435761u64 + 1u64
+}
+
+@overflow(wrap)
+fn lcg_next(state: u64) -> u64 {
+    state * 6364136223846793005u64 + 1442695040888963407u64
+}
+
 /// Writes a gradient that moves with `frame`, then white points from an LCG seeded by it: 20,000,
 /// or a quarter of the pixels in a buffer small enough for that many to hide the gradient.
-@overflow(wrap)
 pub fn fill_test_frame(mut px: [u8], w: u64, h: u64, frame: u64) {
     let y: u64 = 0u64
     while y < h {
@@ -38,11 +47,11 @@ pub fn fill_test_frame(mut px: [u8], w: u64, h: u64, frame: u64) {
         }
         y += 1u64
     }
-    let state = frame * 2654435761u64 + 1u64
+    let state = lcg_seed(frame)
     let point: u64 = 0u64
     let points = if w * h < 80000u64 { w * h / 4u64 } else { 20000u64 }
     while point < points {
-        state = state * 6364136223846793005u64 + 1442695040888963407u64
+        state = lcg_next(state)
         // The high bits: an LCG's low bits have short periods.
         let at = ((state >> 33u64) % (w * h)) * 4u64
         px[at] = 255u8

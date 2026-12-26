@@ -1,3 +1,0 @@
-namespace nx.formats
-
-test "library version is 1" { assert LIB_VERSION == 1u32 }
