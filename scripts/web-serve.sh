@@ -1,13 +1,53 @@
 #!/bin/sh
-# Serve out/web on :8080, detached so it outlives the `daytona exec` session. Runs inside the sandbox.
+# Serve out/web at / and the packs at /packs/ on :8080, detached so it outlives the
+# `daytona exec` session. Runs inside the sandbox.
 # Preview URL, from the laptop: daytona preview-url "$NX_SANDBOX" --port 8080
+#
+# Packs come from NX_PACKS_DIR, which holds registry.json. Without it: /data/packs once a
+# registry is there, else the tiny fixture pack staged in out/packs.
 set -eu
 cd "$(dirname "$0")/.."
-if ! curl -sf -o /dev/null localhost:8080/testdata/range.bin; then
-  setsid nohup caddy file-server --root "$PWD/out/web" --listen :8080 >/tmp/caddy.log 2>&1 &
+packs="${NX_PACKS_DIR:-}"
+if [ -z "$packs" ] && [ -f /data/packs/registry.json ]; then packs=/data/packs; fi
+if [ -z "$packs" ]; then
+  packs="$PWD/out/packs"
+  rm -rf "$packs"
+  mkdir -p "$packs"
+  cp -r specs/fixtures/pack/tiny_zstd "$packs/tiny"
+  python3 - "$packs" <<'EOF'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+manifest = json.loads((root / "tiny/manifest.json").read_text())
+entry = {"name": "nx-tiny", "variant": "fixture", "descriptor_hash": manifest["descriptor_hash"],
+         "neurons": manifest["descriptor"]["addressing"]["neuron_count"], "pack": "tiny/"}
+(root / "registry.json").write_text(json.dumps({"format": "nx.registry", "version": 1, "models": [entry]}))
+EOF
 fi
+mkdir -p out
+cat > out/Caddyfile <<EOF
+{
+	admin off
+}
+:8080 {
+	@fresh path */registry.json */manifest.json / /index.html *.js *.wasm
+	header @fresh Cache-Control no-cache
+	handle_path /packs/* {
+		root * $packs
+		file_server
+	}
+	handle {
+		root * $PWD/out/web
+		file_server
+	}
+}
+EOF
+pkill -x caddy 2>/dev/null || true
+while pgrep -x caddy >/dev/null; do sleep 1; done
+setsid nohup caddy run --config out/Caddyfile --adapter caddyfile >/tmp/caddy.log 2>&1 &
 for _ in $(seq 30); do
-  curl -sf -o /dev/null localhost:8080/testdata/range.bin && break
+  curl -sf -o /dev/null localhost:8080/packs/registry.json && break
   sleep 1
 done
-curl -sI -H 'Range: bytes=100-199' localhost:8080/testdata/range.bin | grep -E '^HTTP/1.1 206|^Content-Range'
+echo "packs from $packs"
+curl -sI -H 'Range: bytes=0-99' localhost:8080/surface.wasm | grep -E '^HTTP/1.1 206|^Content-Range'

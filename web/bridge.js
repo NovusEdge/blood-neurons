@@ -89,7 +89,8 @@ export class MemoryCache {
 const CACHE_PREFIX = '/__nx_cache/'
 
 export class CacheApiCache {
-  #open() { return caches.open('nx') }
+  constructor(name = 'nx') { this.name = name }
+  #open() { return caches.open(this.name) }
   async get(key) {
     const res = await (await this.#open()).match(CACHE_PREFIX + key)
     return res ? new Uint8Array(await res.arrayBuffer()) : null

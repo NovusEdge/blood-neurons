@@ -1,7 +1,10 @@
 Package {
     name: "nx.web"
     deps: [
-        Dep { name: "nx.wire" }
+        Dep { name: "nx.app" }
+        Dep { name: "nx.view" }
+        Dep { name: "nx.render" }
+        Dep { name: "nx.search" }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.web", source: .Blood }
     ]

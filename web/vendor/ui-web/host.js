@@ -522,6 +522,12 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
     const wasPointer = !!(getPointerMode && getPointerMode())
     if (isTextTarget(e.target)) {
       if (e.target.isComposing?.()) return
+      // A field's on_key(.Enter) is the only way to submit it, and a DOM input swallows the key.
+      if (e.key === 'Enter' && isInputElement(e.target) && inAccess(e.target)) {
+        e.preventDefault()
+        if (!e.repeat) send(ev.key, e.shiftKey ? 2 : 0, 13)
+        return
+      }
       if (e.key === 'Escape' && isEditableTarget(e.target) && inAccess(e.target)) {
         e.preventDefault()
         setClass('pointer-focus', false)
@@ -1252,6 +1258,8 @@ export async function start(opts = {}) {
     if (!showShapes) applyShapesVis()
     if (!showLabels) applyLabelsVis()
     resize()
+    // Steps the ui after the app changed outside its own events, as bridge replies do.
+    opts?.onStart?.(() => send())
     return teardown
   } catch (err) {
     teardown()

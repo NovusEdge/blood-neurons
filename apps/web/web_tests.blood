@@ -1,0 +1,56 @@
+namespace nx.web
+
+test "requests are encoded once and cleared" {
+    let m = Model.new()
+    let _ = nx.app.apply(mut m.app, .OpenPack { url: "/packs/x/" })
+    let n = nx.app.encoded_len(m.app.outbox)
+    assert n > 0u64
+    let out = Vec.filled<u8>(n, 0u8)
+    assert take_requests(mut m, mut out.items.slice_mut(0u64, n)) == n.to_u32()
+    assert nx.app.encoded_len(m.app.outbox) == 0u64
+}
+
+test "unknown reply status becomes Failed" {
+    let m = Model.new()
+    push_reply(mut m, 5u32, 9u32, [])
+    assert m.app.inbox[0].status == .Failed
+}
+
+test "render clamps absurd sizes" {
+    let m = Model.new()
+    assert render_if_needed(mut m, 0u32, 0u32) == 1u32
+    assert m.frame.w == 1u32
+    let _ = render_if_needed(mut m, 23040u32, 12960u32)          // 7680 x 4320 at DPR 3
+    assert m.frame.w == nx.render.MAX_W && m.frame.h == nx.render.MAX_H
+}
+
+test "a slot wider than the frame cap keeps its shape" {
+    let m = Model.new()
+    let _ = render_if_needed(mut m, 3840u32, 1000u32)
+    assert m.frame.w == 1280u32 && m.frame.h == 333u32
+    assert m.frame.rgba.len() == 1280u64 * 333u64 * 4u64
+}
+
+test "a reply delivered between ui events marks the ui stale once" {
+    let m = Model.new()
+    let _ = nx.app.apply(mut m.app, .OpenPack { url: "/packs/x" })
+    let _ = advance(mut m, 0u64)
+    assert !advance(mut m, 1u64)
+    let out = Vec.filled<u8>(nx.app.encoded_len(m.app.outbox), 0u8)
+    let n = out.len()
+    let _ = take_requests(mut m, mut out.items.slice_mut(0u64, n))
+    // Request 1 is the cache listing, 2 the manifest.
+    push_reply(mut m, 2u32, 1u32, [])
+    assert advance(mut m, 2u64)
+    assert m.app.phase is .Error { .. }
+    assert m.app.inbox.is_empty()
+}
+
+test "a web wheel notch moves the camera as far as a native one" {
+    let m = Model.new()
+    let _ = nx.app.apply(mut m.app, .OpenPack { url: "/packs/x" })
+    let before = m.app.cam.distance
+    handle(mut m, .Wheel { dy: 120.0 })
+    let ratio = m.app.cam.distance / before
+    assert std.f32.abs(ratio - std.f32.exp(36.0 * nx.app.ZOOM_PER_POINT)) < 0.001
+}
