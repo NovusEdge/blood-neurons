@@ -1,0 +1,57 @@
+{
+  "hello_dtype.nxr": {
+    "answer": "precision.dtype is q4_k_m and meta.hash is recomputed; comparing is marked on dtype.",
+    "descriptor_hash": "0caa9fb01226a5e60e340071051295ef8f70eec7cb77cacb73cc2197c176907f",
+    "requests": [
+      {
+        "id": 1,
+        "op": "hello",
+        "v": 1
+      }
+    ],
+    "synthetic": true
+  },
+  "hello_exact.nxr": {
+    "answer": "The descriptor unchanged; comparing it with the input descriptor is exact.",
+    "descriptor_hash": "1ae3c7eb27302c62c261cc0095d26176f4c0d2596334ea856fc9ddd739227344",
+    "requests": [
+      {
+        "id": 1,
+        "op": "hello",
+        "v": 1
+      }
+    ],
+    "synthetic": true
+  },
+  "read_topk.nxr": {
+    "answer": "hello, then random top-16 neurons of mlp_act at 7 positions. The token ids and values are not the output of any model.",
+    "descriptor_hash": "1ae3c7eb27302c62c261cc0095d26176f4c0d2596334ea856fc9ddd739227344",
+    "requests": [
+      {
+        "id": 1,
+        "op": "hello",
+        "v": 1
+      },
+      {
+        "id": 2,
+        "op": "read",
+        "prompt": {
+          "text": "The cat sat on the mat."
+        },
+        "reducer": {
+          "k": 16,
+          "kind": "topk"
+        },
+        "selector": {
+          "groups": null,
+          "layers": null,
+          "neurons": null,
+          "positions": "all"
+        },
+        "site": "mlp_act",
+        "v": 1
+      }
+    ],
+    "synthetic": true
+  }
+}
