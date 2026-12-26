@@ -104,6 +104,8 @@ MALFORMED = [
     ("addressing.ranges[0].extra", lambda d: d["addressing"]["ranges"][0].update(extra=1)),
     ("sites[0]", lambda d: d.update(sites=[{}])),
     ("meta", lambda d: d.update(meta=None)),
+    ("meta.hash", lambda d: d["meta"].update(hash=None)),
+    ("meta.hash", lambda d: d["meta"].update(hash="A" * 64)),
     ("$.identity.repo", lambda d: d["identity"].update(repo="\ud800")),
     ("$.meta.deep", lambda d: d["meta"].update(deep=nested(5000))),
 ]
@@ -114,6 +116,23 @@ def test_validate_names_the_damaged_field(path, damage):
     damage(d)
     with pytest.raises(ValueError, match="^" + re.escape(path)):
         D.validate(d)
+
+def test_nesting_limit_is_64_containers_around_a_value():
+    d = load("dense_min.json")
+    # `meta.deep` sits inside 2 objects, and nested(n) puts its innermost array inside n more.
+    d["meta"]["deep"] = nested(62)
+    D.validate(d)
+    d["meta"]["deep"] = nested(63)
+    with pytest.raises(ValueError, match="nested deeper"):
+        D.validate(d)
+
+@pytest.mark.parametrize("case", load("canonical_cases.json"), ids=lambda case: case["name"])
+def test_canonical_cases(case):
+    assert D.canonical_json(case["input"]).hex() == case["canonical_hex"]
+
+def test_canonical_json_rejects_a_lone_surrogate_key():
+    with pytest.raises(ValueError, match="surrogate"):
+        D.canonical_json({"\ud800": 1})
 
 @pytest.mark.parametrize("root", [None, [], "x", 1])
 def test_validate_rejects_non_object_root(root):

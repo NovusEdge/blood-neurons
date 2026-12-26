@@ -8,11 +8,11 @@ Canonical datasets, app packs and the engine `hello` reply each carry a copy of 
 
 ## 2. File encoding
 
-A descriptor file is a UTF-8 JSON object with no byte order mark. Object keys within one object must be unique. The file may use any whitespace and key order; only the canonical form is hashed.
+A descriptor file is a UTF-8 JSON object with no byte order mark. Object keys within one object must be unique. A reader may reject a file with duplicate keys; the reference implementation does not detect them. The file may use any whitespace and key order; only the canonical form is hashed.
 
 ### Numbers
 
-Every number is an integer from 0 to 2^53 - 1 (9007199254740991). Negative numbers, fractions and exponents are invalid. The upper bound keeps values exact in JSON readers that use doubles.
+Every number is an integer from 0 to 2^53 - 1 (9007199254740991). Negative numbers, fractions and exponents are invalid; `-0` is read as 0. The upper bound keeps values exact in JSON readers that use doubles.
 
 ### Canonical form
 
@@ -67,7 +67,7 @@ The first seven bytes after the opening quote of the value spell `\u001f` follow
 
 ## 3. Members
 
-All members listed are required.
+All members listed are required, except `meta.hash` in an input file.
 
 | Member | Type | Meaning and allowed values |
 |---|---|---|
@@ -96,24 +96,24 @@ All members listed are required.
 | `addressing.ranges[].id_base` | integer | Id of the first neuron in the range |
 | `sites` | array of strings | Hook sites the model exposes, from `resid_pre`, `resid_post`, `mlp_in`, `mlp_act`, `mlp_out`, `attn_pattern`, `router_logits` |
 | `meta.licence` | string | Licence of the model |
-| `meta.hash` | string | Descriptor hash (section 5), 64 lowercase hex characters |
+| `meta.hash` | string | Optional; when present it must equal the descriptor hash (section 5), 64 lowercase hex characters. Descriptor files under `descriptors/`, dataset `descriptor.json` and pack manifests always carry it |
 
 ### What the reference validator checks
 
 For any JSON value, `validate` either accepts it or raises one error, a `ValueError` in the reference implementation, whose message starts with the path of the bad field followed by `:`. The root is `$`. Errors found by the value checks in the first item have paths starting with `$.`; the others omit that prefix (`addressing.ranges[0].kind`). It rejects:
 
-- anywhere in the value: a non-integer number, an integer outside 0 to 2^53 - 1, a string or key with an unpaired surrogate, or nesting deeper than 64 levels;
+- anywhere in the value: a non-integer number, an integer outside 0 to 2^53 - 1, a string or key with an unpaired surrogate, or a value inside more than 64 nested arrays or objects;
 - a root that is not an object;
 - a `schema` that is not `nx.descriptor/1` or `nx.descriptor/1.<minor>`;
 - a missing or wrongly typed member from the table above, `meta.hash` excepted; `true` and `false` are not integers;
 - a member that is not in the table, in any object except `meta`;
-- a `revision` or `tokenizer.hash` that is not lowercase hex of the stated length;
+- a `revision`, `tokenizer.hash` or present `meta.hash` that is not lowercase hex of the stated length;
 - a `layer_specs` length other than `layers`;
 - ranges that are not contiguous from 0, have a count below 1, a layer out of range, or are out of (layer, group) order;
 - a `neuron_count` that differs from the sum of the counts, or is 2^32 or more;
 - an unknown site name.
 
-It does not check `meta.hash`, the values of `kinds`, `ranges[].kind` or `activation`, that (kind, layer, group) is unique, or that range counts agree with the layer widths. Writers must still get these right. A caller that needs `meta.hash` verified compares it with the computed hash.
+It does not compare `meta.hash` with the computed hash, and does not check the values of `kinds`, `ranges[].kind` or `activation`, that (kind, layer, group) is unique, or that range counts agree with the layer widths. Writers must still get these right. A caller that needs `meta.hash` verified compares it with the computed hash.
 
 ## 4. Neuron addressing
 
@@ -172,5 +172,6 @@ The reference implementation is `tools/py/nx_tools/descriptor.py`. The fixtures 
 | `moe_min.json` | Mixture of experts, 2 layers of 2 experts, 16 neurons |
 | `hashes.json` | Expected descriptor hash of each of the two files |
 | `compare_cases.json` | Pairs `a`, `b` with the expected comparison result `want` |
+| `canonical_cases.json` | Values `input` with the expected canonical bytes `canonical_hex`, for key order and string escaping |
 
-Any other implementation must reproduce every hash in `hashes.json` and every result in `compare_cases.json`. These files are frozen: a change to them is a change to the format.
+Any other implementation must reproduce every hash in `hashes.json`, every result in `compare_cases.json` and every byte string in `canonical_cases.json`. These files are frozen: a change to them is a change to the format.

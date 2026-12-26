@@ -109,6 +109,8 @@ def validate(d: dict) -> None:
             raise ValueError(f"sites[{i}]: unknown site name {site!r}")
     # meta is the only object that may carry members added by a later minor.
     _members(d["meta"], "meta", {"licence": str}, allow_unknown=True)
+    if "hash" in d["meta"] and not _is_lower_hex(_expect(d["meta"]["hash"], "meta.hash", str), 64):
+        raise ValueError("meta.hash: expected 64 hex characters")
 
 
 def _validate_identity(identity: dict) -> None:
