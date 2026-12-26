@@ -101,6 +101,36 @@ test "supported mode dims only the unsupported neurons" {
     }
 }
 
+/// Pixels of the frame that are not background.
+fn covered(s: State) -> u64 {
+    let sc = Scene {}
+    build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+    let f = nx.render.Frame.new()
+    let _ = f.resize(640u32, 360u32)
+    nx.render.render(mut f, s.cam, sc.pts, [])
+    let shown = 0u64
+    for i in 0..640u64 * 360u64 {
+        if f.rgba[i * 4 + 2] >= 60u8 { shown += 1u64 }
+    }
+    shown
+}
+
+test "a larger sphere size covers more of the map, and reset restores it" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let _ = apply(mut s, .Resize { w: 640u32, h: 360u32 })
+        let _ = apply(mut s, .OpenPack { url: "pack://t" })
+        settle(mut s, TINY)?
+        let before = covered(s)
+        let rev = s.rev
+        let _ = apply(mut s, .SetLook { look: LookSettings { size: 2.0, ..s.look } })
+        assert s.rev != rev
+        assert covered(s) > 2u64 * before
+        let _ = apply(mut s, .ResetLook)
+        assert covered(s) == before
+    }
+}
+
 test "a block without its map chunk is drawn from the overview cells" {
     provide { std.sys.Host } {
         let s = State.new(.Native)
@@ -176,5 +206,63 @@ test "search hits are the neurons that list the token, marked in the scene" {
         let _ = apply(mut s, .Search { query: "cat" })
         assert !s.search_wait
         assert s.hits.len() == found.len()
+    }
+}
+
+// Weight-only maps have brightness 0 everywhere.
+test "a neuron of brightness 0 shows from the farthest distance" {
+    let pts = nx.render.Points {}
+    pts.push(nx.render.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, ramp(0u8), 0u8)
+    let f = nx.render.Frame.new()
+    let _ = f.resize(64u32, 64u32)
+    let at = nx.render.Camera { target: nx.render.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, distance: 500.0, yaw: 0.0, pitch: 0.0 }
+    nx.render.render(mut f, at, pts, [])
+    let shown = 0u64
+    for i in 0..64u64 * 64u64 {
+        if f.rgba[i * 4 + 2] >= 90u8 && f.rgba[i * 4 + 1] >= 45u8 { shown += 1u64 }
+    }
+    assert shown >= 9u64
+}
+
+test "opening a pack frames its neurons" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let _ = apply(mut s, .Resize { w: 1280u32, h: 676u32 })
+        let _ = apply(mut s, .OpenPack { url: "pack://t" })
+        settle(mut s, TINY)?
+        let sc = Scene {}
+        build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+        let f = nx.render.Frame.new()
+        let _ = f.resize(1280u32, 676u32)
+        nx.render.render(mut f, s.cam, sc.pts, sc.lines)
+        let left = 1280.0f32
+        let right = 0.0f32
+        let top = 676.0f32
+        let bottom = 0.0f32
+        for i in 0..16u64 {
+            let .Some((x, y, _)) = f.screen_of(i) else {
+                assert false
+                return
+            }
+            assert x > 0.0 && x < 1280.0 && y > 0.0 && y < 676.0
+            left = std.f32.min(left, x)
+            right = std.f32.max(right, x)
+            top = std.f32.min(top, y)
+            bottom = std.f32.max(bottom, y)
+        }
+        assert right - left > 0.7 * 1280.0 || bottom - top > 0.7 * 676.0
+    }
+}
+
+test "a camera moved before the overview arrives stays where it was put" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let _ = apply(mut s, .OpenPack { url: "pack://t" })
+        serve(mut s, TINY, "")?
+        let _ = update(mut s, .Pump)
+        let _ = apply(mut s, .Orbit { dyaw: 0.4, dpitch: 0.0 })
+        let cam = s.cam
+        settle(mut s, TINY)?
+        assert s.overview.is_some() && s.cam == cam
     }
 }

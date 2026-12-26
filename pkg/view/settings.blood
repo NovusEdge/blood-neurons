@@ -1,0 +1,83 @@
+namespace nx.view
+
+const SLIDER_W: f32 = 280.0
+const SLIDER_H: f32 = 16.0
+
+/// Every control sends the whole look with one value changed, so a take replays it.
+priv fn draw_settings(s: nx.app.State, mut v: ui.View<ViewMsg>) {
+    let panel = surface_style(mut v)
+    let active = active_style(mut v)
+    let look = s.look
+    v.scroll("settings", ui.Box { w: .Fixed { pt: PANEL_W }, h: .Fill, gap: 8.0, style: panel }, |mut v| {
+        v.label("Settings")
+
+        v.label("Sphere size: ${decimal(look.size, 2u32)} spacings")
+        draw_slider(mut v, "size", look.size, nx.app.SIZE_LEAST, nx.app.SIZE_MOST, 0.05,
+            |x: f32| -> ViewMsg { set_look(nx.app.LookSettings { size: x, ..look }) })
+
+        v.label("Minimum size: ${look.min_px} px")
+        draw_slider(mut v, "min_px", look.min_px.to_f32(), 1.0, nx.app.MIN_PX_MOST.to_f32(), 1.0,
+            |x: f32| -> ViewMsg { set_look(nx.app.LookSettings { min_px: std.f32.round(x).to_u32(), ..look }) })
+
+        v.label("Brightness floor: ${decimal(look.floor, 2u32)}")
+        draw_slider(mut v, "floor", look.floor, nx.app.FLOOR_LEAST, 1.0, 0.05,
+            |x: f32| -> ViewMsg { set_look(nx.app.LookSettings { floor: x, ..look }) })
+
+        v.label("Shading: ${decimal(look.shading, 2u32)}")
+        draw_slider(mut v, "shading", look.shading, 0.0, 1.0, 0.05,
+            |x: f32| -> ViewMsg { set_look(nx.app.LookSettings { shading: x, ..look }) })
+
+        v.label("Style")
+        v.row("style", ui.Box { w: .Hug, gap: 4.0 }, |mut v| {
+            v.button_styled("sphere", "Sphere", if look.style == .Sphere { active } else { ui.StyleId.none() },
+                set_look(nx.app.LookSettings { style: .Sphere, ..look }))
+            v.button_styled("glow", "Glow", if look.style == .Glow { active } else { ui.StyleId.none() },
+                set_look(nx.app.LookSettings { style: .Glow, ..look }))
+            v.button_styled("flat", "Flat", if look.style == .Flat { active } else { ui.StyleId.none() },
+                set_look(nx.app.LookSettings { style: .Flat, ..look }))
+        })
+
+        v.button("reset_look", "Reset to defaults", .Cmd { c: nx.app.Command.ResetLook })
+    })
+}
+
+// ui 0.0.24's slider lives in pkg/ui/kit, which no package of the toolkit exports.
+priv fn draw_slider(
+    mut v: ui.View<ViewMsg>,
+    key: str,
+    value: f32,
+    least: f32,
+    most: f32,
+    step: f32,
+    on_change: |f32| -> ViewMsg,
+) {
+    let track = v.style(ui.Style { bg: .Some(ui.Theme.dark().bg), border_w: 1.0 })
+    let fill = v.style(ui.Style { bg: .Some(ui.Theme.dark().accent) })
+    let filled = SLIDER_W * std.f32.clamp((value - least) / (most - least), 0.0, 1.0)
+    v.row(key, ui.Box { w: .Fixed { pt: SLIDER_W }, h: .Fixed { pt: SLIDER_H }, style: track }, |mut v| {
+        v.col("fill", ui.Box { w: .Fixed { pt: filled }, h: .Fill, style: fill }, |mut _v| {})
+    })
+    v.on_drag(|e: ui.DragEvent| -> Option<ViewMsg> {
+        if e.kind is .Cancel { return .None }
+        let next = slider_value((e.x - e.rect.x) / e.rect.w, least, most, step)
+        if next == value { .None } else { .Some(on_change(next)) }
+    })
+}
+
+/// The value `share` of the way along a slider, on its step.
+fn slider_value(share: f32, least: f32, most: f32, step: f32) -> f32 {
+    let along = std.f32.clamp(share, 0.0, 1.0) * (most - least)
+    std.f32.min(least + std.f32.round(along / step) * step, most)
+}
+
+fn set_look(look: nx.app.LookSettings) -> ViewMsg { .Cmd { c: nx.app.Command.SetLook { look } } }
+
+/// `value`, not negative, with `places` digits after the point.
+fn decimal(value: f32, places: u32) -> str {
+    let unit = 1u64
+    for _ in 0..places { unit *= 10u64 }
+    let scaled = std.f32.round(std.f32.max(value, 0.0) * unit.to_f32()).to_u64()
+    let digits = "${scaled % unit}"
+    let pad = "0".repeat(places.to_u64() - digits.len())
+    "${scaled / unit}.$pad$digits"
+}

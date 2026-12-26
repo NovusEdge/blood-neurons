@@ -301,10 +301,13 @@ const isNavKey = key => typeof key === 'string' && (
   key === 'Tab' || key === 'Enter' || key === ' ' ||
   key.startsWith('Arrow') || key === 'Home' || key === 'End' || key === 'PageUp' || key === 'PageDown'
 )
+// The host wire codes of the arrow keys (`ui.engine.mac_key`). Upstream sends none, so a
+// `View.key(.Left, ..)` binding would never fire in a browser.
+const ARROW_CODES = { ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 63235 }
 const keyCode = key => key === 'Enter' ? 13
   : key === 'Escape' ? 27
   : typeof key === 'string' && key.length === 1 ? key.codePointAt(0)
-  : 0
+  : ARROW_CODES[key] ?? 0
 
 // The DOM is a keyboard and accessibility surface split between base (`#access`) and overlay
 // (`#access-overlay`) containers. Pointer hits are resolved inside Window.input, even when
@@ -550,7 +553,8 @@ export function semantics(access, accessOverlay, send, commit, getPointerMode = 
       return
     }
     e.preventDefault()
-    if (!e.repeat) send(ev.key, e.shiftKey ? 2 : 0, code)
+    // A held arrow keeps panning; other keys fire once.
+    if (!e.repeat || e.key in ARROW_CODES) send(ev.key, e.shiftKey ? 2 : 0, code)
     else if (wasPointer) send(ev.key, 0, 0)
   }
   for (const c of containers) {
@@ -1226,6 +1230,10 @@ export async function start(opts = {}) {
         e.preventDefault()
         if (!e.repeat) send(ev.key, e.shiftKey ? 2 : 0, e.key.codePointAt(0))
         else syncKeyMode()
+      } else if (e.key in ARROW_CODES) {
+        e.preventDefault()
+        needKeyModeSync = false
+        send(ev.key, e.shiftKey ? 2 : 0, ARROW_CODES[e.key])
       } else {
         syncKeyMode()
       }

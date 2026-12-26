@@ -30,7 +30,7 @@ Real time does not enter a take, and no frame depends on how long a load took. A
 
 A command that needs a pack is rejected in the same frame as its `OpenPack`, because the pack loads in step 2. Put it on a later frame.
 
-`Orbit`, `Zoom` and `SetCamera` cancel a flight. A flight takes about 50 frames to settle.
+`Orbit`, `Zoom`, `Pan` and `SetCamera` cancel a flight. A flight takes about 50 frames to settle.
 
 ## Commands
 
@@ -43,6 +43,9 @@ A command is an object with one member: the variant name, with an object of its 
 | `SetCamera` | `cam`: `{"target": {"x", "y", "z"}, "distance", "yaw", "pitch", "fov_deg"}`, all numbers |
 | `Orbit` | `dyaw`, `dpitch`: number, radians |
 | `Zoom` | `factor`: number |
+| `SetLook` | `size`: number, sphere radius in neuron spacings; `min_px`: integer; `floor`, `shading`: number; `style`: `"Sphere"`, `"Glow"` or `"Flat"` |
+| `ResetLook` | none |
+| `Pan` | `dx`, `dy`: number, view heights the picture moves right and down |
 | `FlyToLayer` | `layer`: uint32 |
 | `FlyToNeuron` | `id`: uint32 |
 | `Home`, `ClearSearch`, `RunRecordedRead` | none: `{"Home": {}}` |

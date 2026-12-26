@@ -30,6 +30,11 @@ pub fn command_to_json(c: Command) -> std.json.Value {
             fields.float("factor", factor)
             "Zoom"
         }
+        .Pan { dx, dy } => {
+            fields.float("dx", dx)
+            fields.float("dy", dy)
+            "Pan"
+        }
         .FlyToLayer { layer } => {
             fields.uint("layer", layer)
             "FlyToLayer"
@@ -60,6 +65,15 @@ pub fn command_to_json(c: Command) -> std.json.Value {
             fields.text("mode", match mode { .Plain => "Plain", .Supported => "Supported" })
             "SetMode"
         }
+        .SetLook { look } => {
+            fields.float("size", look.size)
+            fields.uint("min_px", look.min_px)
+            fields.float("floor", look.floor)
+            fields.float("shading", look.shading)
+            fields.text("style", match look.style { .Sphere => "Sphere", .Glow => "Glow", .Flat => "Flat" })
+            "SetLook"
+        }
+        .ResetLook => "ResetLook",
         .Search { query } => {
             fields.text("query", query)
             "Search"
@@ -102,6 +116,10 @@ pub fn command_from_json(v: std.json.Value) -> Command fails { CommandJsonError 
             only(body, name, ["factor"])?
             Command.Zoom { factor: float_at(body, name, "factor")? }
         }
+        "Pan" => {
+            only(body, name, ["dx", "dy"])?
+            Command.Pan { dx: float_at(body, name, "dx")?, dy: float_at(body, name, "dy")? }
+        }
         "FlyToLayer" => {
             only(body, name, ["layer"])?
             Command.FlyToLayer { layer: uint_at(body, name, "layer")? }
@@ -138,6 +156,26 @@ pub fn command_from_json(v: std.json.Value) -> Command fails { CommandJsonError 
                 _ => fail bad(join(name, "mode"), "expected \"Plain\" or \"Supported\""),
             }
             Command.SetMode { mode }
+        }
+        "SetLook" => {
+            only(body, name, ["size", "min_px", "floor", "shading", "style"])?
+            let style = match text_at(body, name, "style")? {
+                "Sphere" => nx.render.LookStyle.Sphere,
+                "Glow" => nx.render.LookStyle.Glow,
+                "Flat" => nx.render.LookStyle.Flat,
+                _ => fail bad(join(name, "style"), "expected \"Sphere\", \"Glow\" or \"Flat\""),
+            }
+            Command.SetLook { look: LookSettings {
+                size: float_at(body, name, "size")?,
+                min_px: uint_at(body, name, "min_px")?,
+                floor: float_at(body, name, "floor")?,
+                shading: float_at(body, name, "shading")?,
+                style,
+            } }
+        }
+        "ResetLook" => {
+            only(body, name, [])?
+            Command.ResetLook
         }
         "Search" => {
             only(body, name, ["query"])?

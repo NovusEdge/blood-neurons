@@ -16,6 +16,9 @@ priv fn draw_topbar(s: nx.app.State, u: UiState, mut v: ui.View<ViewMsg>) {
         v.field("search", "Search tokens", u.query_draft, ui.FieldSpec { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 30.0 } },
             |move text: str| -> ViewMsg { .Draft { text } })
         v.on_key(.Enter, ui.Mods {}, .Cmd { c: nx.app.Command.Search { query: u.query_draft.clone() } })
+        // A single-line field leaves Up and Down to the window's pan keys, except on macOS.
+        v.on_key(.Up, ui.Mods {}, .Nothing)
+        v.on_key(.Down, ui.Mods {}, .Nothing)
         if s.manifest is .Some(m) {
             for i in 0..m.lenses.len() {
                 let style = if m.lenses[i].id == s.lens { active } else { ui.StyleId.none() }
@@ -29,6 +32,9 @@ priv fn draw_topbar(s: nx.app.State, u: UiState, mut v: ui.View<ViewMsg>) {
             .Cmd { c: nx.app.Command.SetMode { mode: .Supported } })
         v.button("zoom_in", "+", .Cmd { c: zoom_step(true) })
         v.button("zoom_out", "-", .Cmd { c: zoom_step(false) })
+        v.button_styled("pan", "Pan", if u.pan_mode { active } else { ui.StyleId.none() }, .TogglePan)
+        v.button("recentre", "Recentre", .Recentre)
+        v.button_styled("settings", "Settings", if u.settings { active } else { ui.StyleId.none() }, .ToggleSettings)
         v.button_styled("hud", "HUD", if u.hud { active } else { ui.StyleId.none() }, .ToggleHud)
         v.label(engine_status(s.engine))
     })

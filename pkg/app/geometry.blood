@@ -25,7 +25,7 @@ pub fn world(layer: u32, x: f32, y: f32) -> nx.render.Vec3 {
 pub fn sheet_center(layer: u32) -> nx.render.Vec3 { world(layer, 0.5, 0.5) }
 
 /// Upstream's home view. Its distance fits the model's bounding sphere to the vertical field of
-/// view, times 0.82; upstream also fits the width, which needs the window size.
+/// view, times 0.82. It stands in until the overview says where the neurons are.
 pub fn home_camera(layers: u32) -> nx.render.Camera {
     let span = std.num.max(layers, 1u32) - 1u32
     let half = span.to_f32() * GAP * 0.5
@@ -47,4 +47,22 @@ fn layer_camera(layer: u32) -> nx.render.Camera {
         yaw: -HALF_PI,
         pitch: 0.0,
     }
+}
+
+/// The home view direction, moved to fit the neurons the overview places.
+fn State.framing(s: State) -> nx.render.Camera {
+    let layers = 1u32
+    if s.manifest is .Some(m) { layers = m.descriptor.layers }
+    let home = home_camera(layers)
+    let .Some(o) = s.overview else { return home }
+    let .Some(m) = s.manifest else { return home }
+    let scale = std.num.max(m.params.xy_scale, 1u32).to_f32()
+    let points: Vec<nx.render.Vec3> = Vec.new()
+    for c in 0..o.lod_range.len() {
+        let layer = s.blocks[o.lod_range[c].to_u64()].layer
+        points.push(world(layer, o.lod_x[c].to_f32() / scale, o.lod_y[c].to_f32() / scale))
+    }
+    // Before the first resize the window shape is unknown.
+    let aspect = if s.view_w > 0u32 && s.view_h > 0u32 { s.view_w.to_f32() / s.view_h.to_f32() } else { 1.7777778 }
+    home.framing(points.view_of(), aspect)
 }

@@ -74,7 +74,7 @@ fn opened() -> nx.app.State needs { std.sys.Fs } fails { std.sys.IoError } {
 test "drag orbits and wheel zooms" {
     let s = nx.app.State.new(.Native)
     let u = UiState {}
-    track(mut u, .DragStart { x: 100.0, y: 100.0 })
+    track(mut u, .DragStart { x: 100.0, y: 100.0, height: 600.0 })
     assert to_commands(s, u, .Drag { x: 110.0, y: 100.0 })[0] is .Orbit { .. }
     let zoom = to_commands(s, u, .Wheel { dy: -36.0 })[0]
     assert zoom is .Zoom { factor } && factor < 1.0              // wheel up zooms in
@@ -88,7 +88,7 @@ test "the + key and button zoom in, - zooms out" {
 test "a second drag step orbits by the step, not by the total" {
     let s = nx.app.State.new(.Native)
     let u = UiState {}
-    track(mut u, .DragStart { x: 100.0, y: 100.0 })
+    track(mut u, .DragStart { x: 100.0, y: 100.0, height: 600.0 })
     track(mut u, .Drag { x: 110.0, y: 100.0 })
     assert to_commands(s, u, .Drag { x: 112.0, y: 100.0 })[0] is .Orbit { dyaw, .. } && dyaw == 0.01
 }
@@ -153,12 +153,40 @@ test "a long drag on the map orbits and does not click; a press that stays does"
         send(mut w, mut a, .Up { x: 460.0, y: 300.0 })
         assert kinds(a.got).contains("drag")
         assert !kinds(a.got).contains("click")
-        assert a.got[0u64] is .DragStart { x, y } && x == 400.0 && y == 300.0 - TOPBAR_H
+        assert a.got[0u64] is .DragStart { x, y, .. } && x == 400.0 && y == 300.0 - TOPBAR_H
 
         a.got.clear()
         send(mut w, mut a, .Down { x: 400.0, y: 300.0 })
         send(mut w, mut a, .Up { x: 403.0, y: 300.0 })
         assert kinds(a.got).contains("click")
+    }
+}
+
+// A drag that reached the map would orbit it while a slider is being moved.
+test "a drag on the settings panel changes a setting and never reaches the map" {
+    provide { std.sys.Host } {
+        let a = Harness { s: opened()?, u: UiState { settings: true }, got: Vec.new() }
+        let w = ui.Scene.open<ViewMsg>(256u64, VW, VH)
+        w.prefer(.Instant)
+        frame(mut w, a)
+
+        let changed = false
+        // Down the panel in steps finer than a slider is high.
+        let y = TOPBAR_H + 4.0
+        while y < 400.0 {
+            send(mut w, mut a, .Down { x: VW - 250.0, y })
+            send(mut w, mut a, .Move { x: VW - 100.0, y })
+            send(mut w, mut a, .Up { x: VW - 100.0, y })
+            for i in 0..a.got.len() {
+                if a.got[i] is .Cmd { c } && c is .SetLook { .. } { changed = true }
+            }
+            let seen = kinds(a.got)
+            assert !seen.contains("start") && !seen.contains("drag") && !seen.contains("click")
+            a.got.clear()
+            frame(mut w, a)
+            y += 8.0
+        }
+        assert changed
     }
 }
 
@@ -225,5 +253,60 @@ test "an enum stat shows its string" {
         }
         // Widened to f64 this would print eighteen digits that f32 never held.
         assert stat_value(m, "steer_kl", 0.1) == "0.1"
+    }
+}
+
+test "in pan mode a drag pans with the pointer and does not orbit" {
+    let s = nx.app.State.new(.Native)
+    let u = UiState {}
+    track(mut u, .TogglePan)
+    track(mut u, .DragStart { x: 100.0, y: 100.0, height: 500.0 })
+    let c = to_commands(s, u, .Drag { x: 150.0, y: 80.0 })
+    assert c.len() == 1u64
+    assert c[0] is .Pan { dx, dy } && dx == 0.1 && dy == -0.04
+    track(mut u, .TogglePan)
+    assert to_commands(s, u, .Drag { x: 150.0, y: 80.0 })[0] is .Orbit { .. }
+}
+
+test "recentre flies to the selected neuron, and home without one" {
+    let s = nx.app.State.new(.Native)
+    assert to_commands(s, UiState {}, .Recentre)[0] is .Home
+    s.selected = .Some(7u32)
+    assert to_commands(s, UiState {}, .Recentre)[0] is .FlyToNeuron { id: 7u32 }
+}
+
+// The pans a key press produced, as (dx, dy).
+fn pans(mut w: ui.Scene<ViewMsg>, mut a: Harness, key: ui.KeyIn) -> Vec<(f32, f32)> {
+    a.got.clear()
+    send(mut w, mut a, .Key { key })
+    frame(mut w, a)
+    let out: Vec<(f32, f32)> = Vec.new()
+    for i in 0..a.got.len() {
+        if a.got[i] is .Cmd { c } && c is .Pan { dx, dy } { out.push((dx, dy)) }
+    }
+    out
+}
+
+test "arrows move the camera their way, but not while the search field has focus" {
+    provide { std.sys.Host } {
+        let a = Harness { s: opened()?, u: UiState {}, got: Vec.new() }
+        let w = ui.Scene.open<ViewMsg>(256u64, VW, VH)
+        w.prefer(.Instant)
+        frame(mut w, a)
+        // The camera goes the arrow's way, so the picture goes the other way.
+        let left = pans(mut w, mut a, .Left)
+        assert left.len() == 1u64 && left[0].0 > 0.0 && left[0].1 == 0.0
+        let right = pans(mut w, mut a, .Right)
+        assert right.len() == 1u64 && right[0].0 < 0.0
+        let up = pans(mut w, mut a, .Up)
+        assert up.len() == 1u64 && up[0].1 > 0.0 && up[0].0 == 0.0
+        let down = pans(mut w, mut a, .Down)
+        assert down.len() == 1u64 && down[0].1 < 0.0
+
+        send(mut w, mut a, .Focus { id: ui.key("app").child("topbar").child("search") })
+        frame(mut w, a)
+        for key in [ui.KeyIn.Left, .Right, .Up, .Down] {
+            assert pans(mut w, mut a, key).is_empty()
+        }
     }
 }

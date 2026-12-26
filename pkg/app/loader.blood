@@ -306,6 +306,10 @@ fn State.place(mut s: State, key: str, move loaded: Loaded) {
         .Overview(overview) => {
             s.overview = .Some(move overview)
             s.phase = Phase.Ready
+            // Only while the camera is where the manifest left it: never take it from the user.
+            let layers = 1u32
+            if s.manifest is .Some(m) { layers = m.descriptor.layers }
+            if s.cam_goal.is_none() && s.cam == home_camera(layers) { s.cam = s.framing() }
         }
         .Map { block, layer } => {
             s.maps[block] = .Some(move layer)

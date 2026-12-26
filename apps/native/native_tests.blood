@@ -71,7 +71,7 @@ test "a drag orbits by the pointer's movement" {
     provide { std.sys.Host, DiskPlatform } {
         let h = loaded_host()
         let yaw = h.s.cam.yaw
-        on_view(mut h, .DragStart { x: 100.0, y: 100.0 })
+        on_view(mut h, .DragStart { x: 100.0, y: 100.0, height: 676.0 })
         on_view(mut h, .Drag { x: 140.0, y: 100.0 })
         assert std.f32.abs(h.s.cam.yaw - yaw - 0.2) < 0.0001
     }
