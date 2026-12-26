@@ -1,0 +1,6 @@
+namespace nx.formats
+
+pub fn sha256_hex(b: [u8]) -> str {
+    let digest = std.crypto.sha256(b)
+    hex_lower(digest)
+}

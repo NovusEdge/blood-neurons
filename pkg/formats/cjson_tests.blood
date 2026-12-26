@@ -1,0 +1,69 @@
+namespace nx.formats
+
+fn fixture(rel: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read("specs/fixtures/$rel")?
+}
+
+fn canonical_text(text: str) -> str fails { std.json.Bad, NotCanonical, std.Malformed } {
+    let got = canonical_json(std.json.Value.parse(text)?)?
+    std.text.from_utf8(got)?
+}
+
+fn is_refused(text: str) -> bool fails { std.json.Bad } {
+    (try canonical_json(std.json.Value.parse(text)?)).is_err()
+}
+
+test "canonical JSON matches the Python reference" {
+    provide { std.sys.Host } {
+        let doc = std.json.Value.parse_bytes(fixture("cjson/vectors.json")?)?
+        let list = doc.get("vectors")?
+        for i in 0..list.len() {
+            let v = list.at(i)?
+            // A member that is not a string reads as "", which no vector matches.
+            let got = canonical_text(v.get("input")?.as_str() ?? "")?
+            assert got == (v.get("canonical")?.as_str() ?? "")
+            assert sha256_hex(std.bytes.of_str(got)) == (v.get("sha256")?.as_str() ?? "")
+        }
+        let bad = doc.get("bad")?
+        for i in 0..bad.len() {
+            assert is_refused(bad.at(i)?.as_str() ?? "?")?
+        }
+    }
+}
+
+test "canonical JSON matches the frozen descriptor cases" {
+    provide { std.sys.Host } {
+        let cases = std.json.Value.parse_bytes(fixture("descriptor/canonical_cases.json")?)?
+        for i in 0..cases.len() {
+            let c = cases.at(i)?
+            let got = canonical_json(c.get("input")?)?
+            assert hex_lower(got) == (c.get("canonical_hex")?.as_str() ?? "")
+        }
+    }
+}
+
+test "floats are refused" {
+    let r = try canonical_json(std.json.Value.parse("{\"x\":1.5}")?)
+    assert r.is_err()
+}
+
+test "integers run from 0 to 2^53-1" {
+    assert canonical_text("[9007199254740991,0,-0]")? == "[9007199254740991,0,0]"
+    assert is_refused("9007199254740992")?
+    assert is_refused("99999999999999999999")?
+    assert is_refused("-1")?
+}
+
+test "duplicate keys are refused at any depth" {
+    assert is_refused("{\"a\":1,\"b\":2,\"a\":3}")?
+    assert is_refused("[{\"x\":{\"k\":1,\"k\":1}}]")?
+}
+
+// specs/descriptor.md section 4: nothing may sit inside more than 64 arrays or objects.
+test "nesting limit matches the reference" {
+    let open = "[".repeat(64u64)
+    let close = "]".repeat(64u64)
+    assert canonical_text("${open}1$close")? == "${open}1$close"
+    assert canonical_text("$open[]$close")? == "$open[]$close"
+    assert is_refused("$open[1]$close")?
+}
