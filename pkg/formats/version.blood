@@ -1,0 +1,4 @@
+namespace nx.formats
+
+/// Version of the nx.formats library; bumped when a reader changes what it accepts.
+pub const LIB_VERSION: u32 = 1u32

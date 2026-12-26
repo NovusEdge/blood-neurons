@@ -1,0 +1,24 @@
+namespace nx.wire
+
+test "request encoding matches the bridge layout" {
+    let reqs = [SpikeRequest { id: 7u32, url: "seg/0000.bin", offset: 100u64, length: 100u64 }]
+    let n = encoded_len(reqs)
+    assert n == 40u64
+    let out = Vec.filled<u8>(n, 0u8)
+    encode_requests(reqs, mut out.items.slice_mut(0u64, n))
+    assert out[0] == 7u8
+    assert out[4] == 1u8
+    assert out[8] == 12u8
+}
+
+test "render_points fills the frame" {
+    let f = SpikeFrame {}
+    render_points(mut f, 64u32, 32u32)
+    assert f.rgba.len() == 64u64 * 32u64 * 4u64
+    let white = 0u64
+    for i in 0u64..64u64 * 32u64 {
+        if f.rgba[i * 4u64] == 255u8 { white += 1u64 }
+        assert f.rgba[i * 4u64 + 3u64] == 255u8
+    }
+    assert white > 0u64
+}

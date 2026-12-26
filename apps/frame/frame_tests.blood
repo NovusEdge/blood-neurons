@@ -1,0 +1,18 @@
+namespace nx.frame
+
+test "gradient buffer has the right size and changes per frame" {
+    let a = Vec.filled<u8>(16u64 * 8u64 * 4u64, 0u8)
+    let b = Vec.filled<u8>(16u64 * 8u64 * 4u64, 0u8)
+    fill_test_frame(mut a.items.slice_mut(0u64, a.len()), 16u64, 8u64, 0u64)
+    fill_test_frame(mut b.items.slice_mut(0u64, b.len()), 16u64, 8u64, 1u64)
+    assert a.len() == 512u64
+    assert a != b
+    assert a[3] == 255u8
+}
+
+test "size argument parses WxH and rejects the rest" {
+    assert parse_size("1920x1080") is .Some
+    assert parse_size("1920") is .None
+    assert parse_size("0x10") is .None
+    assert parse_size("x10") is .None
+}

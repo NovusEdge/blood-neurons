@@ -1,0 +1,46 @@
+--- a/host.js
++++ b/host.js
+@@ -896,7 +896,7 @@
+   }
+   let ui
+   try {
+-    ui = await openWindow(bytes, posFinite(surface.clientWidth), height, matchMedia('(prefers-reduced-motion: reduce)').matches)
++    ui = await openWindow(bytes, posFinite(surface.clientWidth), height, matchMedia('(prefers-reduced-motion: reduce)').matches, { onOpen: opts?.onOpen })
+   } catch (err) {
+     destroyRenderer()
+     removeCreatedOverlays()
+@@ -982,6 +982,7 @@
+       lastFrame = frame
+       frame.pointerFocus = lastInputWasPointer
+       paint(frame)
++      opts?.onFrame?.(frame)
+       sync(frame, type === ev.down)
+     } catch (err) {
+       failRuntime(err, serial === 0)
+@@ -1267,6 +1268,6 @@
+   }
+ }
+ 
+-if (typeof document !== 'undefined' && document.getElementById('surface')) {
++if (typeof document !== 'undefined' && document.getElementById('surface') && !document.getElementById('surface').dataset.manualStart) {
+   start().catch(fail)
+ }
+--- a/window.js
++++ b/window.js
+@@ -37,7 +37,7 @@
+ // The control names, ordering, values and clipped positions all come from Blood.
+ // Every plane buffer grows lazily on demand via `blood_alloc` / `blood_free` so no
+ // fixed item cap exists and unused planes allocate nothing.
+-export async function openWindow(bytes, width, height, reduced) {
++export async function openWindow(bytes, width, height, reduced, hooks = {}) {
+   const { module, instance: { exports: e } } = await WebAssembly.instantiate(bytes, {})
+   if (WebAssembly.Module.imports(module).length) throw Error('Unexpected imports')
+   let dead = false
+@@ -115,6 +115,7 @@
+   if (typeof e.__wasm_call_ctors === 'function') guard(() => e.__wasm_call_ctors())
+   const handle = guard(() => e.open_surface(width, height, reduced ? 1 : 0))
+   if (!handle) throw Error('Failed to open window')
++  hooks.onOpen?.(e, handle)
+ 
+   let headerPtr
+   try {

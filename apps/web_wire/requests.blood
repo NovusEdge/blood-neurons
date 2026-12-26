@@ -1,0 +1,39 @@
+/// The outbox side of the bridge wire; the record layout is documented in `apps/web/exports.blood`.
+/// It lives apart from `nx.web` so these tests build natively without compiling `ui`'s C sources.
+namespace nx.wire
+
+pub struct SpikeRequest {
+    pub id: u32
+    pub url: str
+    pub offset: u64
+    pub length: u64
+}
+
+const REQUEST_RANGE: u8 = 1u8
+
+fn encoded_record_len(r: SpikeRequest) -> u64 {
+    (12u64 + r.url.len() + 16u64 + 3u64) / 4u64 * 4u64
+}
+
+pub fn encoded_len(reqs: [SpikeRequest]) -> u64 {
+    let n = 0u64
+    for r in reqs { n = n + encoded_record_len(r) }
+    n
+}
+
+/// `out` must hold exactly `encoded_len(reqs)` bytes.
+pub fn encode_requests(reqs: [SpikeRequest], mut out: [u8]) {
+    let b = std.bytes.Bytes.new()
+    for r in reqs {
+        b.push_u32_le(r.id)
+        b.push_byte(REQUEST_RANGE)
+        b.push_byte(0u8)
+        b.push_u16_le(0u16)
+        b.push_u32_le(r.url.len().to_u32())
+        b.push_str(r.url)
+        b.push_u64_le(r.offset)
+        b.push_u64_le(r.length)
+        while b.len() % 4u64 != 0u64 { b.push_byte(0u8) }
+    }
+    for i in 0u64..b.len() { out[i] = b.byte(i) }
+}
