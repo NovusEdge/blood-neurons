@@ -2,7 +2,7 @@ namespace nx.packer
 
 pub struct PackReport { pub tiers: Vec<(str, u64)>, pub chunks: u64, pub segments: u64, pub local_vocab: u32 }
 
-const USAGE: str = "usage: nx-packer <dataset-dir> <pack-dir> [--codec zstd|none] [--seg-limit BYTES] [--vocab-block N] [--index-block N] [--detail-neurons N]"
+const USAGE: str = "usage: nx-packer <dataset-dir> <pack-dir> [--codec zstd|none] [--seg-limit BYTES] [--vocab-block N] [--index-block N] [--detail-neurons N] [--dataset-repo NAME --dataset-revision REV] [--notice FILE]..."
 
 /// What the passes over the lens and stats shards leave behind for the whole model.
 struct Model {
@@ -278,16 +278,26 @@ fn map_key(block: Block, moe: bool) -> str {
     "L${layer}G${padded(block.group.to_u64(), 3u64)}"
 }
 
-/// One line per source, then the licence texts the importer copied into the dataset.
-fn notices_of(d: Dataset) -> Vec<str> needs { std.sys.Fs } fails { PackerError } {
+/// One line per source, the licence texts the importer copied into the dataset, then `extra`.
+fn notices_of(d: Dataset, extra: [str]) -> Vec<str> needs { std.sys.Fs } fails { PackerError } {
     let out: Vec<str> = Vec.new()
     for i in 0..d.sources.len() {
         out.push("${d.sources[i].0} ${d.sources[i].1}: ${d.sources[i].2}")
     }
-    for name in ["licences/catalog-NOTICE", "licences/upstream-LICENSE"] {
+    let paths: Vec<str> = Vec.new()
+    for name in ["licences/catalog-NOTICE", "licences/catalog-LICENSE", "licences/upstream-LICENSE"] {
         let path = std.path.join(d.root, name)
         try {
-            if std.sys.Fs.exists(path)? { out.push(std.sys.Fs.read(path)?.to_str()?) }
+            if std.sys.Fs.exists(path)? { paths.push(path) }
+        } catch {
+            std.sys.IoError { path, kind } => fail PackerError.Io { why: "$path: ${kind}" },
+        }
+    }
+    for i in 0..extra.len() { paths.push(extra[i].clone()) }
+    for i in 0..paths.len() {
+        let path = paths[i].clone()
+        try {
+            out.push(std.sys.Fs.read(path)?.to_str()?)
         } catch {
             std.sys.IoError { path, kind } => fail PackerError.Io { why: "$path: ${kind}" },
             std.Malformed { .. } => fail PackerError.Io { why: "$path is not UTF-8" },
@@ -315,6 +325,7 @@ fn write_files(out: str, files: nx.pack.PackFiles) needs { std.sys.Fs } fails { 
 
 /// Builds the app pack of the canonical dataset at `src` into the directory `out`.
 /// `detail_neurons` 0 sizes detail blocks by their raw size instead of a neuron count.
+/// `notice_files` are licence texts the dataset does not carry, such as the tokenizer's.
 pub fn pack_dataset(
     src: str,
     out: str,
@@ -323,6 +334,8 @@ pub fn pack_dataset(
     vocab_block: u32 = 8192u32,
     index_block: u32 = 4096u32,
     detail_neurons: u32 = 0u32,
+    dataset: Option<(str, str)> = .None,
+    notice_files: Vec<str> = Vec.new(),
 ) -> PackReport needs { std.sys.Fs } fails { PackerError } {
     if vocab_block == 0u32 || index_block == 0u32 { fail PackerError.Pack { why: "block sizes must be positive" } }
     if seg_limit > nx.pack.SEGMENT_LIMIT { fail PackerError.Pack { why: "seg-limit is above the format's limit" } }
@@ -409,9 +422,9 @@ pub fn pack_dataset(
         vocab_block,
         index_block,
         sources: d.sources.clone(),
-        notices: notices_of(d)?,
+        notices: notices_of(d, notice_files)?,
     }
-    let files = try { w.finish(base)? } catch { e => fail PackerError.Pack { why: "${e}" } }
+    let files = try { w.finish(base, dataset)? } catch { e => fail PackerError.Pack { why: "${e}" } }
     write_pack(out, files)?
     PackReport { tiers, chunks, segments: files.segments.len(), local_vocab: local_count.to_u32() }
 }
@@ -424,6 +437,9 @@ struct Options {
     vocab_block: u32,
     index_block: u32,
     detail_neurons: u32,
+    dataset_repo: str,
+    dataset_revision: str,
+    notice_files: Vec<str>,
 }
 
 struct BadArgs { why: str }
@@ -443,6 +459,9 @@ fn parse_args(args: [str]) -> Options fails { BadArgs } {
         vocab_block: 8192u32,
         index_block: 4096u32,
         detail_neurons: 0u32,
+        dataset_repo: "",
+        dataset_revision: "",
+        notice_files: Vec.new(),
     }
     let paths: Vec<str> = Vec.new()
     let i = 0u64
@@ -464,9 +483,15 @@ fn parse_args(args: [str]) -> Options fails { BadArgs } {
             "--vocab-block" => o.vocab_block = number(flag, value, 4_294_967_295u64)?.to_u32(),
             "--index-block" => o.index_block = number(flag, value, 4_294_967_295u64)?.to_u32(),
             "--detail-neurons" => o.detail_neurons = number(flag, value, 4_294_967_295u64)?.to_u32(),
+            "--dataset-repo" => o.dataset_repo = value,
+            "--dataset-revision" => o.dataset_revision = value,
+            "--notice" => o.notice_files.push(value),
             _ => fail BadArgs { why: "unknown option $flag" },
         }
         i += 2u64
+    }
+    if (o.dataset_repo == "") != (o.dataset_revision == "") {
+        fail BadArgs { why: "--dataset-repo and --dataset-revision go together" }
     }
     if paths.len() != 2u64 { fail BadArgs { why: "expected a dataset directory and a pack directory" } }
     o.src = paths[0u64].clone()
@@ -496,6 +521,11 @@ pub fn main() -> u8 {
                 return 2u8
             }
         }
+        let dataset: Option<(str, str)> = if options.dataset_repo == "" {
+            .None
+        } else {
+            .Some((options.dataset_repo.clone(), options.dataset_revision.clone()))
+        }
         try {
             let report = pack_dataset(
                 options.src,
@@ -505,6 +535,8 @@ pub fn main() -> u8 {
                 options.vocab_block,
                 options.index_block,
                 options.detail_neurons,
+                dataset,
+                options.notice_files.clone(),
             )?
             print_report(report)?
         } catch {

@@ -48,6 +48,7 @@ A published pack is immutable under its URL prefix: a re-pack is published under
 | `chunks` | array | chunk entries, see below |
 | `sources` | array | `{"name": str, "revision": str, "licence": str}` |
 | `notices` | array of str | licence notices the app must be able to show |
+| `dataset` | object, optional | `{"repo": str, "revision": str}`, the dataset the pack was built from. Readers do not depend on it |
 
 Hashes are SHA-256 as 64 lowercase hex characters.
 
