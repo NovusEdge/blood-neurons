@@ -5,6 +5,7 @@ out/
 target/
 tools/py/.venv/
 node_modules/
+__pycache__/
 .sync.*
 *.wasm
 !specs/fixtures/**/*.wasm
