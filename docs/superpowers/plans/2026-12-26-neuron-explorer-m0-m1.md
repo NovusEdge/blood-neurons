@@ -2831,6 +2831,7 @@ git commit -s -m "data: Qwen3.5-4B canonical dataset built and validated (run lo
   pub fn draw(s: nx.app.State, u: UiState, map: MapSlot, mut v: ui.View<ViewMsg>)
   pub fn to_commands(s: nx.app.State, u: UiState, m: ViewMsg) -> Vec<nx.app.Command>   // the only place UI input becomes commands
   pub fn track(mut u: UiState, m: ViewMsg)   // every host calls it after to_commands; sets drag_last on DragStart and Drag
+  pub fn zoom_step(zoom_in: bool) -> nx.app.Command   // one notch, for the +/- keys and buttons
   ```
 
 Scene rules:
@@ -2857,14 +2858,14 @@ Input rules from the owner's laptop run on Blood 0.0.24 (2026-12-26):
 - Wheel events arrive with `dx` 0 and `dy` in multiples of 36, one notch being 36. The wheel is the main zoom.
 - Sign: `pkg/ui` defines `+dy` as scrolling down (the `Wheel` event's doc comment in `pkg/ui/step.blood`), and `Zoom.factor` multiplies the camera distance, so negative `dy` (wheel rolled up) zooms in. The owner's log has both signs and does not record which way the wheel turned.
 - `ZOOM_PER_POINT` is 0.003, so one notch changes the distance by about 11% and the whole `[0.5, 500]` range takes about 64 notches. At 0.001 a notch is 3.7% and the range takes about 192.
-- `+` and `-` keys and two buttons in the top bar also zoom, each sending `Zoom` with the factor of one notch (`+` zooms in). `+` and `-` typed into the search field do not zoom.
+- `+` and `-` keys and two buttons in the top bar also zoom, each sending `zoom_step`, the command for one notch (`+` zooms in). `+` and `-` typed into the search field do not zoom.
 - No held-key state: stock `pkg/ui` never emits KeyUp on Linux (upstream #3340). Each KeyDown, auto-repeat included, sends one `Orbit` or `Zoom` step. Check that a modifier does not stick after a shortcut in the search field.
 
 `specs/registry.md` (new): the `nx.registry` version 1 format that `parse_registry` reads. It is a public contract from M4.
 
 - [x] **Step 0: Re-run the input spike before writing the views** (done 2026-12-26)
 
-The owner ran the command in `docs/results/U1.md`; the logs are `out/native/drag.log` and `out/native/raw.log` in the main checkout. Copy their summary lines into `docs/results/C1.md`. `on_drag` reported moves and wheel events arrived, so the rules above apply.
+The owner ran the command in `docs/results/U1.md`; the logs are saved in `docs/results/U1-input-logs.md`. Copy their summary lines into `docs/results/C1.md`. `on_drag` reported moves and wheel events arrived, so the rules above apply.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -2956,6 +2957,11 @@ test "drag orbits and wheel zooms" {
     assert to_commands(s, u, .Drag { x: 110.0, y: 100.0 })[0] is .Orbit { .. }
     let zoom = to_commands(s, u, .Wheel { dy: -36.0 })[0]
     assert zoom is .Zoom { factor } && factor < 1.0              // wheel up zooms in
+}
+
+test "the + key and button zoom in, - zooms out" {
+    assert zoom_step(true) is .Zoom { factor: near } && near < 1.0
+    assert zoom_step(false) is .Zoom { factor: far } && far > 1.0
 }
 
 test "a second drag step orbits by the step, not by the total" {
