@@ -1,0 +1,236 @@
+namespace nx.pack
+
+// specs/fixtures/descriptor/dense_min.json, inline because a property test cannot read files.
+const DESCRIPTOR: str = r#"{"addressing":{"neuron_count":16,"ranges":[
+    {"count":8,"group":0,"id_base":0,"kind":"mlp","layer":0},{"count":8,"group":0,"id_base":8,"kind":"mlp","layer":1}]},
+    "identity":{"base_model":"dense-min","repo":"nx/dense-min","revision":"0000000000000000000000000000000000000000","variant":"f32"},
+    "meta":{"hash":"e5bebe93ea242bffe805cdd5df9bde3042f6d3f8f9d8b74c91385a0ba2650c3e","licence":"apache-2.0"},
+    "precision":{"dtype":"f32"},"schema":"nx.descriptor/1","sites":["mlp_act"],
+    "tokenizer":{"hash":"0000000000000000000000000000000000000000000000000000000000000000","vocab_size":32},
+    "topology":{"hidden":8,"layer_specs":[
+    {"activation":"silu_gated","expert_width":0,"experts":0,"kinds":["full_attention","mlp"],"mlp_width":8},
+    {"activation":"silu_gated","expert_width":0,"experts":0,"kinds":["full_attention","mlp"],"mlp_width":8}],"layers":2}}"#
+
+/// 16 neurons in two blocks of 8, 30 local tokens, K = M = 6.
+fn tiny() -> Manifest fails { std.json.Bad, PackError } {
+    let files = PackWriter.new(SEGMENT_LIMIT).finish(ManifestBase {
+        descriptor_json: std.json.Value.parse(DESCRIPTOR)?,
+        params: Params {
+            link_window: 1u32,
+            map_tokens_per_pole: 6u32,
+            map_links_per_direction: 6u32,
+            lod_grid: 24u32,
+            xy_scale: 65535u32,
+        },
+        lenses: Vec.new(),
+        default_lens: 0u32,
+        stats: Vec.new(),
+        enums: Vec.new(),
+        vocab_local_count: 30u32,
+        vocab_block: 8u32,
+        index_block: 8u32,
+        sources: Vec.new(),
+        notices: Vec.new(),
+    })?
+    parse_manifest(files.manifest)?
+}
+
+fn u8s(mut t: std.Tape, n: u64) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    for _ in 0..n { out.push(t.draw<u8>()) }
+    out
+}
+
+fn u16s(mut t: std.Tape, n: u64) -> Vec<u16> {
+    let out = Vec.new<u16>()
+    for _ in 0..n { out.push(t.draw<u16>()) }
+    out
+}
+
+fn u32s_below(mut t: std.Tape, n: u64, limit: u64) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    for _ in 0..n { out.push(t.pick(limit).to_u32()) }
+    out
+}
+
+fn i8s(mut t: std.Tape, n: u64) -> Vec<i8> {
+    let out = Vec.new<i8>()
+    for _ in 0..n { out.push(t.draw<i8>()) }
+    out
+}
+
+fn f32s(mut t: std.Tape, n: u64) -> Vec<f32> {
+    let out = Vec.new<f32>()
+    for _ in 0..n { out.push(std.f32.from_bits(t.draw<u32>())) }
+    out
+}
+
+/// Offsets for `count` entries that span `total` elements.
+fn offsets(mut t: std.Tape, count: u64, total: u64) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    out.push(0u32)
+    let at = 0u64
+    for _ in 1..count {
+        at += t.pick(total - at + 1u64)
+        out.push(at.to_u32())
+    }
+    out.push(total.to_u32())
+    out
+}
+
+fn chunk_of(kind: u16, cols: [Column]) -> Chunk fails { PackError } { decode_chunk(encode_chunk(kind, cols)?)? }
+
+fn same(a: Vec<Column>, b: Vec<Column>) -> bool fails { PackError } {
+    encode_chunk(1u16, a)? == encode_chunk(1u16, b)?
+}
+
+// Each property compares the re-encoded columns, so a field filled from the wrong column or
+// dropped by from_chunk changes the bytes.
+
+test "overview keeps every column" (seed: u64, mut t: std.Tape) {
+    let m = tiny()?
+    let q = t.pick(9u64)
+    let o = Overview {
+        r_supported: u32s_below(mut t, 2u64, 1000u64),
+        r_bright: u8s(mut t, 2u64),
+        lod_range: u32s_below(mut t, q, 2u64),
+        lod_x: u16s(mut t, q),
+        lod_y: u16s(mut t, q),
+        lod_n: u32s_below(mut t, q, 1000u64),
+        lod_b: u8s(mut t, q),
+        top_id: u32s_below(mut t, 16u64, 16u64),
+        top_b: u8s(mut t, 16u64),
+    }
+    let back = Overview.from_chunk(chunk_of(1u16, o.to_columns())?, m)?
+    assert same(back.to_columns(), o.to_columns())?
+}
+
+fn map_layer(mut t: std.Tape) -> MapLayer {
+    MapLayer {
+        block: 1u32,
+        id_base: 8u32,
+        n: 8u32,
+        x: u16s(mut t, 8u64),
+        y: u16s(mut t, 8u64),
+        flags: u8s(mut t, 8u64),
+        bright: u8s(mut t, 8u64),
+        tok: u32s_below(mut t, 96u64, 30u64),
+        lnk: u32s_below(mut t, 96u64, 16u64),
+        lnk_w: i8s(mut t, 96u64),
+        lnk_scale: std.f32.from_bits(t.draw<u32>()),
+    }
+}
+
+test "map layer keeps every column" (seed: u64, mut t: std.Tape) {
+    let m = tiny()?
+    let layer = map_layer(mut t)
+    let back = MapLayer.from_chunk(chunk_of(2u16, layer.to_columns())?, m, 1u32)?
+    assert back.id_base == 8u32 && back.n == 8u32
+    assert same(back.to_columns(), layer.to_columns())?
+}
+
+test "detail block keeps every column" (seed: u64, mut t: std.Tape) {
+    let m = tiny()?
+    let r = t.pick(9u64)
+    let l = t.pick(9u64)
+    let s = t.pick(9u64)
+    let b = DetailBlock {
+        first: 4u32,
+        count: 4u32,
+        lens_nid: u32s_below(mut t, r, 16u64),
+        lens_id: u8s(mut t, r),
+        lens_pole: u8s(mut t, r),
+        lens_tok: u32s_below(mut t, r, 30u64),
+        lens_score: f32s(mut t, r),
+        link_nid: u32s_below(mut t, l, 16u64),
+        link_dir: u8s(mut t, l),
+        link_other: u32s_below(mut t, l, 16u64),
+        link_w: f32s(mut t, l),
+        link_kind: u8s(mut t, l),
+        stat_nid: u32s_below(mut t, s, 16u64),
+        stat_pole: u8s(mut t, s),
+        stat_id: u16s(mut t, s),
+        stat_v: f32s(mut t, s),
+    }
+    let back = DetailBlock.from_chunk(chunk_of(3u16, b.to_columns())?, m)?
+    assert back.first == 4u32 && back.count == 4u32
+    assert same(back.to_columns(), b.to_columns())?
+}
+
+test "vocabulary block keeps every column" (seed: u64, mut t: std.Tape) {
+    let count = t.pick(8u64) + 1u64
+    let txt = Vec.new<u8>()
+    for _ in 0..t.pick(20u64) { txt.push(t.pick(128u64).to_u8()) }
+    let b = VocabBlock {
+        first: 8u32,
+        global: u32s_below(mut t, count, 1000u64),
+        txt_off: offsets(mut t, count, txt.len()),
+        txt,
+    }
+    let back = VocabBlock.from_chunk(chunk_of(4u16, b.to_columns())?)?
+    assert back.first == 8u32
+    assert same(back.to_columns(), b.to_columns())?
+}
+
+test "token index block keeps every column" (seed: u64, mut t: std.Tape) {
+    let m = tiny()?
+    let count = t.pick(8u64) + 1u64
+    let p = t.pick(20u64)
+    let b = TokenIndexBlock {
+        first: 8u32,
+        post_off: offsets(mut t, count, p),
+        post_nid: u32s_below(mut t, p, 16u64),
+        post_lens: u8s(mut t, p),
+        post_pole: u8s(mut t, p),
+    }
+    let back = TokenIndexBlock.from_chunk(chunk_of(5u16, b.to_columns())?, m)?
+    assert back.first == 8u32
+    assert same(back.to_columns(), b.to_columns())?
+}
+
+fn column_named(r: PackError, want: str) -> bool {
+    match r {
+        .Column { name, .. } => name == want,
+        _ => false,
+    }
+}
+
+test "a short tok column is named" (seed: u64, mut t: std.Tape) {
+    let m = tiny()?
+    let layer = map_layer(mut t)
+    let _ = layer.tok.pop()?
+    match try MapLayer.from_chunk(chunk_of(2u16, layer.to_columns())?, m, 1u32) {
+        .Err(e) => assert column_named(e, "tok"),
+        .Ok(_) => assert false,
+    }
+}
+
+test "columns are found by name in any order" (seed: u64, mut t: std.Tape) {
+    let m = tiny()?
+    let layer = map_layer(mut t)
+    let columns = layer.to_columns()
+    let reversed = Vec.new<Column>()
+    while columns.len() > 0u64 { reversed.push(columns.pop()?) }
+    let back = MapLayer.from_chunk(chunk_of(2u16, reversed)?, m, 1u32)?
+    assert same(back.to_columns(), layer.to_columns())?
+}
+
+test "a chunk of another kind is refused" (seed: u64, mut t: std.Tape) {
+    let m = tiny()?
+    let layer = map_layer(mut t)
+    let r = try MapLayer.from_chunk(chunk_of(3u16, layer.to_columns())?, m, 1u32)
+    assert r.is_err()
+}
+
+// "é" split between two entries: the whole column is valid UTF-8, the entries are not.
+test "a token split inside a character is refused" {
+    let b = VocabBlock { first: 0u32, global: [1u32, 2u32], txt_off: [0u32, 1u32, 2u32], txt: [0xc3u8, 0xa9u8] }
+    let r = try VocabBlock.from_chunk(chunk_of(4u16, b.to_columns())?)
+    assert r.is_err()
+}
+
+test "offsets past the data are refused" {
+    let b = VocabBlock { first: 0u32, global: [1u32, 2u32], txt_off: [0u32, 9u32, 2u32], txt: [0x61u8, 0x62u8] }
+    let r = try VocabBlock.from_chunk(chunk_of(4u16, b.to_columns())?)
+    assert r.is_err()
+}

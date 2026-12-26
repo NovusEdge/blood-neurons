@@ -1,0 +1,36 @@
+namespace nx.pack
+
+/// Verifies the stored bytes of `e` and decodes them.
+pub fn open_chunk(e: ChunkEntry, move stored: Vec<u8>) -> Chunk fails { PackError } {
+    if stored.len() != e.length || nx.formats.sha256_hex(stored) != e.sha256 {
+        fail PackError.Sha { key: e.key.clone() }
+    }
+    let raw = inflate(e, move stored)?
+    let chunk = decode_chunk(move raw)?
+    let code = kind_code(e.kind)
+    if code != 0u16 && chunk.kind != code { fail PackError.Kind { key: e.key.clone() } }
+    chunk
+}
+
+fn inflate(e: ChunkEntry, move stored: Vec<u8>) -> Vec<u8> fails { PackError } {
+    if e.codec == "none" {
+        if stored.len() != e.raw_length { fail PackError.Codec { key: e.key.clone() } }
+        return stored
+    }
+    if e.codec != "zstd" { fail PackError.Codec { key: e.key.clone() } }
+    let raw = try { std.compress.zstd.decompress(stored, e.raw_length)? } catch {
+        _ => fail PackError.Codec { key: e.key.clone() },
+    }
+    if raw.len() != e.raw_length { fail PackError.Codec { key: e.key.clone() } }
+    raw
+}
+
+/// The header kind code of a kind name, 0 for a kind this reader does not know.
+fn kind_code(kind: str) -> u16 {
+    if kind == "overview" { return 1u16 }
+    if kind == "map_layer" { return 2u16 }
+    if kind == "detail_block" { return 3u16 }
+    if kind == "vocab_block" { return 4u16 }
+    if kind == "token_index" { return 5u16 }
+    0u16
+}

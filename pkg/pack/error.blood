@@ -1,0 +1,15 @@
+namespace nx.pack
+
+@derive(Show)
+pub enum PackError {
+    Magic,
+    Truncated { what: str },
+    Column { name: str, why: str },
+    Missing { name: str },
+    DType { name: str },
+    Sha { key: str },
+    Codec { key: str },
+    TooNew { min_reader: u32 },
+    Manifest { why: str },
+    Kind { key: str },
+}

@@ -119,7 +119,7 @@ Column data follows the directory in directory order, at ascending, non-overlapp
 
 ## Columns
 
-Symbols: R = number of blocks, n = neurons in the block of the chunk, K and M from `params`. The pad value for ids is `0xFFFFFFFF`. A reader requires the columns listed for a kind and ignores others.
+Symbols: R = number of blocks, n = neurons in the block of the chunk, K and M from `params`. The pad value for ids is `0xFFFFFFFF`. A reader requires the columns listed for a kind and ignores others. It finds each column by its name in the column directory, never by its position.
 
 Pole codes are those of the canonical dataset (`specs/dataset.md`): 0 positive, 1 negative, 255 not pole-specific. Lens ids are those of `lenses`, and stat ids index `stats`. Link kind codes are 0 `routing_weighted` and 1 `weights_only`; they ascend with the names.
 
