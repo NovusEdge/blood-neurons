@@ -1,0 +1,45 @@
+namespace nx.app
+
+pub enum Msg { Cmd { c: Command }, Pump, Tick }
+
+/// The timers the host should set after `update`.
+@derive(Copy)
+pub struct Effects { pump_in_ms: Option<u64> = .None, tick_in_ms: Option<u64> = .None }
+
+const SPRING: f32 = 0.2
+const SETTLED: f32 = 0.001
+
+pub fn update(mut s: State, move m: Msg) -> Effects {
+    match move m {
+        .Cmd { c } => {
+            if apply(mut s, move c) is .Rejected { reason } { s.note("rejected: $reason") }
+        }
+        .Pump => s.receive(),
+        .Tick => s.step_camera(),
+    }
+    Effects {
+        pump_in_ms: if s.pending.len() > 0u64 { .Some(PUMP_MS) } else { .None },
+        tick_in_ms: if s.cam_goal.is_some() { .Some(TICK_MS) } else { .None },
+    }
+}
+
+fn State.step_camera(mut s: State) {
+    let .Some(goal) = s.cam_goal else { return }
+    let next = nx.render.Camera.lerp(s.cam, goal, SPRING)
+    if is_near(next, goal) {
+        s.cam = goal
+        s.cam_goal = .None
+    } else {
+        s.cam = next
+    }
+    s.rev += 1u64
+    s.schedule_map()
+}
+
+fn is_near(a: nx.render.Camera, b: nx.render.Camera) -> bool {
+    close(a.target.x, b.target.x) && close(a.target.y, b.target.y) && close(a.target.z, b.target.z)
+        && close(a.distance, b.distance) && close(a.yaw, b.yaw) && close(a.pitch, b.pitch)
+        && close(a.fov_deg, b.fov_deg)
+}
+
+fn close(a: f32, b: f32) -> bool { std.f32.abs(a - b) <= SETTLED }

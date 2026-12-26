@@ -1,0 +1,52 @@
+namespace nx.app
+
+test "admit past the cap evicts the least recently used" {
+    let c = CacheIndex.new(10u64)
+    assert c.admit("a", 4u64).is_empty()
+    assert c.admit("b", 4u64).is_empty()
+    c.touch("a")
+    let gone = c.admit("c", 4u64)
+    assert gone.len() == 1u64 && gone[0u64] == "b"
+    assert c.total == 8u64
+    // Now "a" is older than "c".
+    let more = c.admit("d", 6u64)
+    assert more.len() == 1u64 && more[0u64] == "a"
+    assert c.total == 10u64
+}
+
+test "one entry above the cap is kept alone" {
+    let c = CacheIndex.new(10u64)
+    let _ = c.admit("a", 4u64)
+    let _ = c.admit("b", 4u64)
+    let gone = c.admit("big", 25u64)
+    assert gone.len() == 2u64
+    assert c.entries.len() == 1u64 && c.total == 25u64
+}
+
+test "the stored listing counts as older than this session's entries" {
+    let c = CacheIndex.new(10u64)
+    let _ = c.admit("new", 4u64)
+    let gone = c.load([("old", 4u64), ("new", 4u64), ("older", 4u64)])
+    assert gone.len() == 1u64 && gone[0u64] != "new"
+    assert c.total == 8u64 && c.entries.contains("new")
+}
+
+test "the total matches the entries and stays within the cap" (seed: u64, mut t: std.Tape) {
+    let c = CacheIndex.new(100u64)
+    let keys = ["a", "b", "c", "d", "e", "f"]
+    for _ in 0..40 {
+        let key = keys[t.pick(6u64)]
+        if t.pick(3u64) == 0u64 {
+            c.touch(key)
+        } else {
+            let _ = c.admit(key, t.pick(130u64))
+        }
+        let sum = 0u64
+        for k in c.entries.keys_view() {
+            let .Some(entry) = c.entries.lookup(k.clone()) else { continue }
+            sum += entry.size
+        }
+        assert c.total == sum
+        assert c.total <= 100u64 || c.entries.len() == 1u64
+    }
+}

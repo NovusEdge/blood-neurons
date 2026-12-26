@@ -1,0 +1,35 @@
+namespace nx.app
+
+fn near(a: nx.render.Vec3, x: f32, y: f32, z: f32) -> bool {
+    std.f32.abs(a.x - x) < 0.00001 && std.f32.abs(a.y - y) < 0.00001 && std.f32.abs(a.z - z) < 0.00001
+}
+
+test "the first and last corners of the model" {
+    assert near(world(0u32, 0.0, 0.0), 0.18, 0.7, -2.1)
+    assert near(world(31u32, 1.0, 1.0), 31.0 * 1.9 + 0.18, 4.9, 2.1)
+}
+
+// Upstream neuronPos on a 96-wide grid: i = c % 96, j = c / 96, x = layer * GAP + MLP_DX,
+// y = SHEET_Y0 + j / 95 * SHEET, z = (i / 95 - 0.5) * SHEET.
+test "a grid cell lands where upstream draws it" {
+    let cell = 9215u32
+    let x = (cell % 96u32).to_f32() / 95.0
+    let y = (cell / 96u32).to_f32() / 95.0
+    assert near(world(5u32, x, y), 5.0 * 1.9 + 0.18, 0.7 + 4.2, 0.5 * 4.2)
+    let inner = 100u32
+    let x = (inner % 96u32).to_f32() / 95.0
+    let y = (inner / 96u32).to_f32() / 95.0
+    assert near(world(0u32, x, y), 0.18, 0.7 + 4.2 / 95.0, (4.0 / 95.0 - 0.5) * 4.2)
+}
+
+// The eye direction upstream uses is (0.62, 0.4, 1) from the target.
+test "the home camera looks from upstream's direction" {
+    let cam = home_camera(32u32)
+    let (sin_yaw, cos_yaw) = std.f32.sin_cos(cam.yaw)
+    let (sin_pitch, cos_pitch) = std.f32.sin_cos(cam.pitch)
+    let length = std.f32.sqrt(0.62 * 0.62 + 0.4 * 0.4 + 1.0)
+    assert std.f32.abs(cos_pitch * sin_yaw - 0.62 / length) < 0.001
+    assert std.f32.abs(sin_pitch - 0.4 / length) < 0.001
+    assert std.f32.abs(cos_pitch * cos_yaw - 1.0 / length) < 0.001
+    assert std.f32.abs(cam.target.x - 29.45) < 0.001
+}

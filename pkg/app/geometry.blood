@@ -1,0 +1,50 @@
+namespace nx.app
+
+// Upstream explorer/static/map3d.js at commit 7ec363d2: layers run along x, each a vertical
+// SHEET x SHEET sheet of neurons.
+pub const SHEET: f32 = 4.2
+pub const GAP: f32 = 1.9
+pub const SHEET_Y0: f32 = 0.7
+pub const MLP_DX: f32 = 0.18
+
+const HALF_FOV: f32 = 0.27925268
+const HALF_PI: f32 = 1.5707964
+// Upstream's home view direction is (0.62, 0.4, 1); these are its yaw and pitch.
+const HOME_YAW: f32 = 0.55525
+const HOME_PITCH: f32 = 0.3285
+
+/// World position of a neuron at layout position (`x`, `y`), both in [0, 1].
+pub fn world(layer: u32, x: f32, y: f32) -> nx.render.Vec3 {
+    nx.render.Vec3 {
+        x: layer.to_f32() * GAP + MLP_DX,
+        y: SHEET_Y0 + y * SHEET,
+        z: (x - 0.5) * SHEET,
+    }
+}
+
+pub fn sheet_center(layer: u32) -> nx.render.Vec3 { world(layer, 0.5, 0.5) }
+
+/// Upstream's home view. Its distance fits the model's bounding sphere to the vertical field of
+/// view, times 0.82; upstream also fits the width, which needs the window size.
+pub fn home_camera(layers: u32) -> nx.render.Camera {
+    let span = std.num.max(layers, 1u32) - 1u32
+    let half = span.to_f32() * GAP * 0.5
+    let radius = std.f32.sqrt(half * half + SHEET * SHEET * 0.5)
+    nx.render.Camera {
+        target: nx.render.Vec3 { x: half, y: SHEET_Y0 + SHEET * 0.5 - 0.4, z: 0.0 },
+        distance: radius / std.f32.sin(HALF_FOV) * 0.82,
+        yaw: HOME_YAW,
+        pitch: HOME_PITCH,
+    }
+}
+
+/// Faces one sheet from the -x side, filling the view with it (upstream's layer mode).
+fn layer_camera(layer: u32) -> nx.render.Camera {
+    let tan = std.f32.sin(HALF_FOV) / std.f32.cos(HALF_FOV)
+    nx.render.Camera {
+        target: sheet_center(layer),
+        distance: SHEET * 0.5 / tan * 1.12,
+        yaw: -HALF_PI,
+        pitch: 0.0,
+    }
+}

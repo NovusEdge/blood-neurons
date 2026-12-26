@@ -1,0 +1,489 @@
+namespace nx.app
+
+/// Why a request was sent, so its reply can be applied.
+enum Purpose {
+    Manifest
+    Recording
+    CacheList
+    CachePut { key: str }
+    CacheDelete
+    /// `attempt` counts source retries; `via_cache` says the bytes come from the web cache.
+    Chunk { key: str, attempt: u8, via_cache: bool }
+}
+
+fn State.request_id(mut s: State, move why: Purpose) -> u32 {
+    s.next_id += 1u32
+    s.pending.insert(s.next_id, move why)
+    s.next_id
+}
+
+fn State.request_whole(mut s: State, url: str, move why: Purpose) {
+    let id = s.request_id(move why)
+    s.outbox.push(Request.Read { id, url: url.clone(), offset: 0u64, length: 0u64 })
+}
+
+/// The chunk key and attempt behind request `id`, for tests that damage a chunk in transit.
+pub fn State.pending_chunk(s: State, id: u32) -> Option<(str, u8)> {
+    match s.pending.get_view(id) {
+        .Some(.Chunk { key, attempt, .. }) => .Some((key.clone(), attempt)),
+        _ => .None,
+    }
+}
+
+/// Drops the open pack and starts loading the one at `url`. The window size, the cache index and
+/// the id counter carry over, so replies to the old pack's requests are ignored.
+fn State.open(mut s: State, url: str) {
+    let fresh = State.new(s.target)
+    fresh.view_w = s.view_w
+    fresh.view_h = s.view_h
+    fresh.next_id = s.next_id
+    fresh.rev = s.rev + 1u64
+    fresh.cache = std.mem.replace(mut s.cache, CacheIndex.new(WEB_CACHE_CAP))
+    fresh.log = std.mem.take(mut s.log)
+    // Cache writes already queued or in flight still happen: the index records them.
+    for r in move std.mem.take(mut s.outbox) {
+        match r {
+            .CachePut { .. } | .CacheDelete { .. } | .CacheList { .. } => fresh.outbox.push(move r),
+            _ => {},
+        }
+    }
+    for id in s.pending.keys_view() {
+        match s.pending.get_view(id) {
+            .Some(.CachePut { key }) => fresh.pending.insert(id, Purpose.CachePut { key: key.clone() }),
+            .Some(.CacheDelete) => fresh.pending.insert(id, Purpose.CacheDelete),
+            .Some(.CacheList) => fresh.pending.insert(id, Purpose.CacheList),
+            _ => {},
+        }
+    }
+    s = move fresh
+
+    let base = url.clone()
+    while base.len() > 1u64 && base.byte(base.len() - 1u64) == '/' { base = "${base[0u64..base.len() - 1u64]}" }
+    s.pack_url = move base
+    s.phase = Phase.Manifest
+    if s.target == .Web && !s.cache.loaded && !s.listing_cache() {
+        let id = s.request_id(Purpose.CacheList)
+        s.outbox.push(Request.CacheList { id })
+    }
+    let manifest_url = "${s.pack_url}/manifest.json"
+    s.request_whole(manifest_url, Purpose.Manifest)
+}
+
+fn State.listing_cache(s: State) -> bool {
+    for id in s.pending.keys_view() {
+        if s.pending.get_view(id) is .Some(.CacheList) { return true }
+    }
+    false
+}
+
+/// Applies every reply in the inbox, then queues the map chunks the camera now needs.
+fn State.receive(mut s: State) {
+    for reply in move std.mem.take(mut s.inbox) {
+        // A reply nothing waits for belongs to a pack that has been closed.
+        let .Some(why) = s.pending.remove(reply.id) else { continue }
+        match why {
+            .Manifest => s.on_manifest(move reply),
+            .Recording => s.on_recording(move reply),
+            .CacheList => s.on_listing(move reply),
+            .CachePut { key } => if reply.status != .Ok { s.cache.forget(key) },
+            .CacheDelete => {},
+            .Chunk { key, attempt, via_cache } => s.on_chunk(key, attempt, via_cache, move reply),
+        }
+    }
+    s.schedule_map()
+}
+
+fn State.on_listing(mut s: State, move reply: Reply) {
+    if reply.status != .Ok {
+        s.note("the cache could not be listed")
+        return
+    }
+    let listing = try { decode_listing(reply.data)? } catch {
+        nx.formats.Truncated { .. } => {
+            s.note("the cache listing is damaged")
+            return
+        }
+    }
+    let evicted = s.cache.load(listing)
+    s.delete_cached(move evicted)
+}
+
+fn State.delete_cached(mut s: State, move keys: Vec<str>) {
+    for key in move keys {
+        let id = s.request_id(Purpose.CacheDelete)
+        s.outbox.push(Request.CacheDelete { id, key: move key })
+    }
+}
+
+fn State.fail_pack(mut s: State, move message: str) {
+    s.note(message.clone())
+    s.phase = Phase.Error { message: move message }
+    s.rev += 1u64
+}
+
+fn State.on_manifest(mut s: State, move reply: Reply) {
+    if reply.status != .Ok {
+        s.fail_pack("the pack manifest could not be read")
+        return
+    }
+    let m = match try nx.pack.parse_manifest(reply.data) {
+        .Ok(m) => m,
+        .Err(.TooNew { min_reader }) => {
+            s.fail_pack("this pack needs a newer app (min_reader $min_reader)")
+            return
+        }
+        .Err(.Manifest { why }) => {
+            s.fail_pack("pack manifest is damaged: $why")
+            return
+        }
+        .Err(e) => {
+            s.fail_pack("pack manifest is damaged: $e")
+            return
+        }
+    }
+    let neurons = m.descriptor.neuron_count.to_u64()
+    if neurons > NEURON_CAP {
+        s.fail_pack("this model has $neurons neurons; the cap is $NEURON_CAP")
+        return
+    }
+    s.blocks = map_blocks(m.descriptor)
+    for _ in 0..s.blocks.len() {
+        s.maps.push(.None)
+        s.map_slots.push(.Absent)
+    }
+    s.lens = m.default_lens
+    s.cam = home_camera(m.descriptor.layers)
+    s.cam_goal = .None
+    s.manifest = .Some(move m)
+    s.phase = Phase.Overview
+    s.rev += 1u64
+    s.fetch_chunk("overview")
+}
+
+/// One entry per (layer, group) in id order, with the key of its map chunk.
+fn map_blocks(d: nx.formats.Descriptor) -> Vec<MapBlock> {
+    let has_experts = false
+    for i in 0..d.layer_specs.len() {
+        if d.layer_specs[i].experts > 0u32 { has_experts = true }
+    }
+    let out: Vec<MapBlock> = Vec.new()
+    for i in 0..d.ranges.len() {
+        let layer = d.ranges[i].layer
+        let group = d.ranges[i].group
+        let n = out.len()
+        if n > 0u64 && out[n - 1u64].layer == layer && out[n - 1u64].group == group {
+            out[n - 1u64].count += d.ranges[i].count
+            continue
+        }
+        let key = if has_experts {
+            "L${zero_pad(layer, 2u64)}G${zero_pad(group, 3u64)}"
+        } else {
+            "L${zero_pad(layer, 2u64)}"
+        }
+        out.push(MapBlock { layer, group, id_base: d.ranges[i].id_base, count: d.ranges[i].count, key })
+    }
+    out
+}
+
+fn zero_pad(n: u32, width: u64) -> str {
+    let digits = "$n"
+    if digits.len() >= width { return digits }
+    "${"0".repeat(width - digits.len())}$digits"
+}
+
+/// Asks for a chunk: on web the cache first, otherwise the pack itself.
+fn State.fetch_chunk(mut s: State, key: str) {
+    if s.target == .Web {
+        let .Some(entry) = s.chunk_entry(key) else {
+            s.chunk_failed(key, "not in the manifest")
+            return
+        }
+        let id = s.request_id(Purpose.Chunk { key: key.clone(), attempt: 0u8, via_cache: true })
+        s.outbox.push(Request.CacheGet { id, key: entry.sha256.clone() })
+    } else {
+        s.read_chunk(key, 0u8)
+    }
+}
+
+fn State.chunk_entry(s: State, key: str) -> Option<nx.pack.ChunkEntry> {
+    let .Some(m) = s.manifest else { return .None }
+    m.find(key)
+}
+
+fn State.read_chunk(mut s: State, key: str, attempt: u8) {
+    let .Some(entry) = s.chunk_entry(key) else {
+        s.chunk_failed(key, "not in the manifest")
+        return
+    }
+    let .Some(m) = s.manifest else { return }
+    let url = "${s.pack_url}/${m.segments[entry.seg.to_u64()].path}"
+    let id = s.request_id(Purpose.Chunk { key: key.clone(), attempt, via_cache: false })
+    s.outbox.push(Request.Read { id, url, offset: entry.offset, length: entry.length })
+}
+
+fn State.on_chunk(mut s: State, key: str, attempt: u8, via_cache: bool, move reply: Reply) {
+    let .Some(entry) = s.chunk_entry(key) else { return }
+    if reply.status != .Ok {
+        // A cache miss is not a failure.
+        if via_cache {
+            s.read_chunk(key, attempt)
+        } else {
+            s.retry_chunk(key, attempt, "could not be read")
+        }
+        return
+    }
+    let stored: Vec<u8> = if s.target == .Web && !via_cache { reply.data.clone() } else { Vec.new() }
+    match try s.decode(entry, move reply.data) {
+        .Ok(loaded) => {
+            s.place(key, move loaded)
+            if via_cache {
+                s.cache.touch(entry.sha256)
+            } else if s.target == .Web {
+                s.store(entry.sha256, move stored)
+            }
+        }
+        .Err(e) => {
+            if via_cache {
+                s.cache.forget(entry.sha256)
+                let evicted: Vec<str> = Vec.new()
+                evicted.push(entry.sha256.clone())
+                s.delete_cached(move evicted)
+            }
+            s.retry_chunk(key, attempt, "$e")
+        }
+    }
+}
+
+/// One more read from the pack itself, never from the cache, then give up on the chunk.
+fn State.retry_chunk(mut s: State, key: str, attempt: u8, why: str) {
+    if attempt < CHUNK_RETRIES {
+        s.note("chunk $key: $why; reading it again")
+        s.read_chunk(key, attempt + 1u8)
+    } else {
+        s.chunk_failed(key, why)
+    }
+}
+
+fn State.store(mut s: State, hash: str, move stored: Vec<u8>) {
+    let size = stored.len()
+    let id = s.request_id(Purpose.CachePut { key: hash.clone() })
+    s.outbox.push(Request.CachePut { id, key: hash.clone(), data: move stored })
+    let evicted = s.cache.admit(hash, size)
+    s.delete_cached(move evicted)
+}
+
+enum Loaded {
+    Overview(nx.pack.Overview)
+    Map { block: u64, layer: nx.pack.MapLayer }
+    Detail(nx.pack.DetailBlock)
+    Vocab(nx.pack.VocabBlock)
+    Index(nx.pack.TokenIndexBlock)
+}
+
+/// Verifies `stored` against the manifest entry and decodes it into the struct of its kind.
+fn State.decode(s: State, entry: nx.pack.ChunkEntry, move stored: Vec<u8>) -> Loaded fails { nx.pack.PackError } {
+    let .Some(m) = s.manifest else { fail nx.pack.PackError.Missing { name: entry.key.clone() } }
+    let chunk = nx.pack.open_chunk(entry, move stored)?
+    if entry.kind == "overview" { return Loaded.Overview(nx.pack.Overview.from_chunk(chunk, m)?) }
+    if entry.kind == "map_layer" {
+        for i in 0..s.blocks.len() {
+            if s.blocks[i].key == entry.key {
+                let layer = nx.pack.MapLayer.from_chunk(chunk, m, i.to_u32())?
+                return Loaded.Map { block: i, layer: move layer }
+            }
+        }
+        fail nx.pack.PackError.Kind { key: entry.key.clone() }
+    }
+    if entry.kind == "detail_block" { return Loaded.Detail(nx.pack.DetailBlock.from_chunk(chunk, m)?) }
+    if entry.kind == "vocab_block" { return Loaded.Vocab(nx.pack.VocabBlock.from_chunk(chunk)?) }
+    if entry.kind == "token_index" { return Loaded.Index(nx.pack.TokenIndexBlock.from_chunk(chunk, m)?) }
+    fail nx.pack.PackError.Kind { key: entry.key.clone() }
+}
+
+fn State.place(mut s: State, key: str, move loaded: Loaded) {
+    match move loaded {
+        .Overview(overview) => {
+            s.overview = .Some(move overview)
+            s.phase = Phase.Ready
+        }
+        .Map { block, layer } => {
+            s.maps[block] = .Some(move layer)
+            s.map_slots[block] = .Ready
+            s.want_focused()
+        }
+        .Detail(block) => {
+            s.keep_detail(move block)
+            s.want_focused()
+        }
+        .Vocab(block) => {
+            let first = block.first
+            s.vocab.insert(first, move block)
+            s.vocab_slots.insert(first, .Ready)
+        }
+        .Index(block) => {
+            let first = block.first
+            s.index.insert(first, move block)
+            s.index_slots.insert(first, .Ready)
+        }
+    }
+    s.rev += 1u64
+}
+
+fn State.chunk_failed(mut s: State, key: str, why: str) {
+    s.note("chunk $key failed: $why")
+    s.rev += 1u64
+    if key == "overview" {
+        s.phase = Phase.Error { message: "pack overview is damaged: $why" }
+        return
+    }
+    for i in 0..s.blocks.len() {
+        if s.blocks[i].key == key {
+            s.map_slots[i] = .Failed
+            return
+        }
+    }
+    let .Some(first) = first_of_key(key) else { return }
+    if key.starts_with("D") {
+        s.detail_slots.insert(first, .Failed)
+    } else if key.starts_with("V") {
+        s.vocab_slots.insert(first, .Failed)
+    } else if key.starts_with("T") {
+        s.index_slots.insert(first, .Failed)
+    }
+}
+
+/// Queues map chunks nearest the camera target first, with at most `MAP_CONCURRENCY` in flight.
+fn State.schedule_map(mut s: State) {
+    if !s.ready() { return }
+    let loading = 0u64
+    for slot in s.map_slots { if slot == .Loading { loading += 1u64 } }
+    while loading < MAP_CONCURRENCY {
+        let .Some(block) = s.nearest_absent_block() else { return }
+        s.map_slots[block] = .Loading
+        let key = s.blocks[block].key.clone()
+        s.fetch_chunk(key)
+        loading += 1u64
+    }
+}
+
+fn State.nearest_absent_block(s: State) -> Option<u64> {
+    let found: Option<u64> = .None
+    let found_distance = 0.0f32
+    for i in 0..s.blocks.len() {
+        if s.map_slots[i] != .Absent { continue }
+        let center = sheet_center(s.blocks[i].layer)
+        let dx = center.x - s.cam.target.x
+        let dy = center.y - s.cam.target.y
+        let dz = center.z - s.cam.target.z
+        let distance = dx * dx + dy * dy + dz * dz
+        if found.is_none() || distance < found_distance {
+            found = .Some(i)
+            found_distance = distance
+        }
+    }
+    found
+}
+
+fn State.want_detail(mut s: State, id: u32) {
+    let .Some(first) = s.detail_first(id) else { return }
+    if s.details.contains(first) {
+        s.touch_detail(first)
+        return
+    }
+    if s.detail_slots.contains(first) { return }
+    let .Some(m) = s.manifest else { return }
+    let .Some(key) = m.detail_key_for(id) else { return }
+    s.detail_slots.insert(first, .Loading)
+    s.fetch_chunk(key)
+}
+
+fn State.touch_detail(mut s: State, first: u32) {
+    s.detail_order.retain { (other: u32) -> bool => other != first }
+    s.detail_order.push(first)
+}
+
+fn State.keep_detail(mut s: State, move block: nx.pack.DetailBlock) {
+    let first = block.first
+    s.details.insert(first, move block)
+    s.detail_slots.insert(first, .Ready)
+    s.touch_detail(first)
+    while s.detail_order.len() > DETAIL_BLOCKS_IN_MEMORY {
+        let oldest = s.detail_order[0u64]
+        s.detail_order = s.detail_order.slice(1u64, s.detail_order.len())
+        let _ = s.details.remove(oldest)
+        let _ = s.detail_slots.remove(oldest)
+    }
+}
+
+/// Requests what the tooltip and panel need for the hovered and selected neurons.
+fn State.want_focused(mut s: State) {
+    if s.hover is .Some(id) {
+        // The map tier only carries the default lens.
+        if s.other_lens() { s.want_detail(id) }
+        s.want_tokens(id)
+    }
+    if s.selected is .Some(id) {
+        s.want_detail(id)
+        s.want_tokens(id)
+    }
+}
+
+fn State.other_lens(s: State) -> bool {
+    let .Some(m) = s.manifest else { return false }
+    s.lens != m.default_lens
+}
+
+/// Requests the vocabulary blocks of every token the loaded chunks list for neuron `id`.
+fn State.want_tokens(mut s: State, id: u32) {
+    let locals = s.tokens_of(id)
+    for local in locals {
+        if s.vocab_first(local) is .Some(first) { s.want_vocab(first) }
+    }
+}
+
+fn State.tokens_of(s: State, id: u32) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    let .Some(m) = s.manifest else { return out }
+    if s.map_for(id) is .Some(found) {
+        let (layer, row) = found
+        let per_neuron = 2u64 * m.params.map_tokens_per_pole.to_u64()
+        let start = row.to_u64() * per_neuron
+        // Padding is at or above vocab_local_count, which vocab_first refuses.
+        for i in start..start + per_neuron { out.push(layer.tok[i]) }
+    }
+    if s.detail_for(id) is .Some(detail) {
+        let (start, end) = detail.rows_of(id)
+        for i in start..end { out.push(detail.lens_tok[i]) }
+    }
+    out
+}
+
+fn State.want_vocab(mut s: State, first: u32) {
+    if s.vocab_slots.contains(first) { return }
+    s.vocab_slots.insert(first, .Loading)
+    s.fetch_chunk("V${zero_pad(first, 8u64)}")
+}
+
+/// Requests every vocabulary block, which token matching reads.
+fn State.want_all_vocab(mut s: State) {
+    let .Some(m) = s.manifest else { return }
+    let count = m.vocab_local_count
+    let step = m.vocab_block
+    let first = 0u32
+    while first < count {
+        s.want_vocab(first)
+        // Stops before an addition that could pass u32.
+        if count - first <= step { break }
+        first += step
+    }
+}
+
+/// Requests the token index blocks starting at `firsts`, which search reads once it has matched
+/// tokens.
+pub fn State.load_index(mut s: State, firsts: [u32]) {
+    for first in firsts {
+        if s.index_slots.contains(first) { continue }
+        s.index_slots.insert(first, .Loading)
+        s.fetch_chunk("T${zero_pad(first, 8u64)}")
+    }
+}

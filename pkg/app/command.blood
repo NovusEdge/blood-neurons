@@ -1,0 +1,207 @@
+namespace nx.app
+
+pub enum Command {
+    OpenPack { url: str }, Resize { w: u32, h: u32 },
+    SetCamera { cam: nx.render.Camera }, Orbit { dyaw: f32, dpitch: f32 }, Zoom { factor: f32 },
+    FlyToLayer { layer: u32 }, FlyToNeuron { id: u32 }, Home,
+    Hover { id: Option<u32> }, Select { id: Option<u32> }, PointerAt { x: f32, y: f32 },
+    SetLens { lens: u32 }, SetMode { mode: Mode },
+    Search { query: str }, ClearSearch,
+    ConnectRecorded { url: str }, RunRecordedRead
+}
+
+pub enum Outcome { Done, Rejected { reason: str } }
+
+const NEURON_DISTANCE: f32 = 3.0
+
+/// Every action of the app. A rejected command changes nothing.
+pub fn apply(mut s: State, move c: Command) -> Outcome {
+    match move c {
+        .OpenPack { url } => {
+            s.open(url)
+            Outcome.Done
+        }
+        .Resize { w, h } => s.resize(w, h),
+        .SetCamera { cam } => {
+            if !is_finite_camera(cam) { return rejected("camera values must be finite") }
+            s.move_camera(cam)
+        }
+        .Orbit { dyaw, dpitch } => {
+            if !std.f32.is_finite(dyaw) || !std.f32.is_finite(dpitch) { return rejected("orbit must be finite") }
+            s.move_camera(s.cam.orbit(dyaw, dpitch))
+        }
+        .Zoom { factor } => {
+            if !std.f32.is_finite(factor) || factor <= 0.0 { return rejected("zoom factor must be above zero") }
+            s.move_camera(s.cam.zoom(factor))
+        }
+        .FlyToLayer { layer } => s.fly_to_layer(layer),
+        .FlyToNeuron { id } => s.fly_to_neuron(id),
+        .Home => s.fly_home(),
+        .Hover { id } => s.set_hover(id),
+        .Select { id } => s.set_selected(id),
+        .PointerAt { x, y } => s.point_at(x, y),
+        .SetLens { lens } => s.set_lens(lens),
+        .SetMode { mode } => s.set_mode(mode),
+        .Search { query } => s.search(query),
+        .ClearSearch => s.clear_search(),
+        .ConnectRecorded { url } => {
+            if s.manifest.is_none() { return no_pack() }
+            s.connect_recorded(url)
+            Outcome.Done
+        }
+        .RunRecordedRead => {
+            if s.manifest.is_none() { return no_pack() }
+            s.run_recorded_read()
+        }
+    }
+}
+
+fn rejected(reason: str) -> Outcome { Outcome.Rejected { reason: reason.clone() } }
+
+fn no_pack() -> Outcome { rejected("no pack open") }
+
+/// `.None` when `id` names a neuron of the open pack, otherwise why not.
+fn State.refuse_neuron(s: State, id: u32) -> Option<str> {
+    let .Some(m) = s.manifest else { return .Some("no pack open") }
+    let count = m.descriptor.neuron_count
+    if id >= count { return .Some("neuron $id is outside this model ($count neurons)") }
+    .None
+}
+
+fn is_finite_camera(c: nx.render.Camera) -> bool {
+    std.f32.is_finite(c.target.x) && std.f32.is_finite(c.target.y) && std.f32.is_finite(c.target.z)
+        && std.f32.is_finite(c.distance) && std.f32.is_finite(c.yaw) && std.f32.is_finite(c.pitch)
+        && std.f32.is_finite(c.fov_deg)
+}
+
+fn State.resize(mut s: State, w: u32, h: u32) -> Outcome {
+    if w != s.view_w || h != s.view_h {
+        s.view_w = w
+        s.view_h = h
+        s.rev += 1u64
+    }
+    Outcome.Done
+}
+
+/// Direct camera control, which also cancels a flight.
+fn State.move_camera(mut s: State, cam: nx.render.Camera) -> Outcome {
+    s.cam_goal = .None
+    if cam != s.cam {
+        s.cam = cam
+        s.rev += 1u64
+        s.schedule_map()
+    }
+    Outcome.Done
+}
+
+fn State.fly(mut s: State, goal: nx.render.Camera) -> Outcome {
+    s.cam_goal = .Some(goal)
+    Outcome.Done
+}
+
+fn State.fly_to_layer(mut s: State, layer: u32) -> Outcome {
+    let .Some(m) = s.manifest else { return no_pack() }
+    let layers = m.descriptor.layers
+    if layer >= layers { return rejected("layer $layer is outside this model ($layers layers)") }
+    s.fly(layer_camera(layer))
+}
+
+fn State.fly_to_neuron(mut s: State, id: u32) -> Outcome {
+    if s.refuse_neuron(id) is .Some(why) { return rejected(why) }
+    let .Some(block) = s.block_of(id) else { return rejected("neuron $id is in no layer") }
+    let layer = s.blocks[block].layer
+    let target = sheet_center(layer)
+    // Without the layer's chunk the position inside the sheet is unknown.
+    if s.map_for(id) is .Some(found) {
+        let (map, row) = found
+        let .Some(m) = s.manifest else { return no_pack() }
+        let scale = m.params.xy_scale.to_f32()
+        target = world(layer, map.x[row.to_u64()].to_f32() / scale, map.y[row.to_u64()].to_f32() / scale)
+    }
+    s.fly(nx.render.Camera { target, distance: NEURON_DISTANCE, ..s.cam })
+}
+
+fn State.fly_home(mut s: State) -> Outcome {
+    let .Some(m) = s.manifest else { return no_pack() }
+    s.fly(home_camera(m.descriptor.layers))
+}
+
+fn State.set_hover(mut s: State, id: Option<u32>) -> Outcome {
+    if s.manifest.is_none() { return no_pack() }
+    if id is .Some(n) {
+        if s.refuse_neuron(n) is .Some(why) { return rejected(why) }
+    }
+    if s.hover != id {
+        s.hover = id
+        s.rev += 1u64
+        s.want_focused()
+    }
+    Outcome.Done
+}
+
+fn State.set_selected(mut s: State, id: Option<u32>) -> Outcome {
+    if s.manifest.is_none() { return no_pack() }
+    if id is .Some(n) {
+        if s.refuse_neuron(n) is .Some(why) { return rejected(why) }
+    }
+    if s.selected != id { s.rev += 1u64 }
+    s.selected = id
+    s.want_focused()
+    Outcome.Done
+}
+
+// The pointer is not part of the map, so it leaves `rev` alone: a bump would rebuild the scene
+// on every mouse move.
+fn State.point_at(mut s: State, x: f32, y: f32) -> Outcome {
+    if s.manifest.is_none() { return no_pack() }
+    s.pointer = .Some((x, y))
+    Outcome.Done
+}
+
+fn State.set_lens(mut s: State, lens: u32) -> Outcome {
+    let .Some(m) = s.manifest else { return no_pack() }
+    let known = false
+    for i in 0..m.lenses.len() {
+        if m.lenses[i].id == lens { known = true }
+    }
+    if !known { return rejected("this pack has no lens $lens") }
+    if s.lens != lens {
+        s.lens = lens
+        s.rev += 1u64
+        s.want_focused()
+    }
+    Outcome.Done
+}
+
+fn State.set_mode(mut s: State, mode: Mode) -> Outcome {
+    if s.manifest.is_none() { return no_pack() }
+    if s.mode != mode {
+        s.mode = mode
+        s.rev += 1u64
+    }
+    Outcome.Done
+}
+
+fn State.search(mut s: State, query: str) -> Outcome {
+    if s.manifest.is_none() { return no_pack() }
+    if query.is_empty() { return s.clear_search() }
+    s.query = query.clone()
+    s.hits = Vec.new()
+    s.search_tokens = Vec.new()
+    s.search_wait = true
+    s.want_all_vocab()
+    s.rev += 1u64
+    Outcome.Done
+}
+
+fn State.clear_search(mut s: State) -> Outcome {
+    if s.manifest.is_none() { return no_pack() }
+    if !s.query.is_empty() || !s.hits.is_empty() {
+        s.query = ""
+        s.hits = Vec.new()
+        s.search_tokens = Vec.new()
+        s.search_wait = false
+        s.rev += 1u64
+    }
+    Outcome.Done
+}

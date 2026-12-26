@@ -1,0 +1,53 @@
+namespace nx.app
+
+/// Whether request `id` is the first fetch of chunk `key`.
+fn is_chunk_of(s: State, id: u32, key: str) -> bool {
+    match s.pending_chunk(id) {
+        .Some(found) => found.0 == key && found.1 == 0u8,
+        .None => false,
+    }
+}
+
+/// Answers every queued request from files under `root`, as the native disk layer would.
+/// `corrupt_key` flips one byte in the first fetch of that chunk key.
+fn serve(mut s: State, root: str, corrupt_key: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let reqs = std.mem.take(mut s.outbox)
+    for r in reqs {
+        match r {
+            .Read { id, url, offset, length } => {
+                let path = url.replace(s.pack_url, root)
+                let all = std.sys.Fs.read(path)?
+                let data = if length == 0u64 { all } else { all.slice(offset, offset + length) }
+                if corrupt_key.len() > 0u64 && is_chunk_of(s, id, corrupt_key) { data[0u64] = data[0u64] ^ 0xFFu8 }
+                s.inbox.push(Reply { id, status: .Ok, data })
+            }
+            .CacheGet { id, .. } => s.inbox.push(Reply { id, status: .NotFound, data: [] })
+            .CacheList { id } => s.inbox.push(Reply { id, status: .Ok, data: [] })
+            .CachePut { id, .. } => s.inbox.push(Reply { id, status: .Ok, data: [] })
+            .CacheDelete { id, .. } => s.inbox.push(Reply { id, status: .Ok, data: [] })
+        }
+    }
+}
+
+fn settle(mut s: State, root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for _ in 0..50 {
+        if s.outbox.is_empty() { return }
+        serve(mut s, root, "")?
+        let _ = update(mut s, .Pump)
+    }
+}
+
+/// A state with the pack at `root` loaded.
+fn opened(target: Target, root: str) -> State needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = State.new(target)
+    let _ = apply(mut s, .OpenPack { url: "pack://t" })
+    settle(mut s, root)?
+    s
+}
+
+fn reason_of(o: Outcome) -> str {
+    match o {
+        .Done => "",
+        .Rejected { reason } => reason.clone(),
+    }
+}

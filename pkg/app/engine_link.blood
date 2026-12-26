@@ -1,0 +1,105 @@
+namespace nx.app
+
+const READ_SITE: str = "mlp_act"
+const READ_K: u64 = 16u64
+const READ_TEXT: str = "The cat sat on the mat."
+
+fn State.connect_recorded(mut s: State, url: str) {
+    s.recorded = .None
+    s.highlight = Vec.new()
+    s.engine = EngineState.Loading
+    // Replies can arrive out of order, so an earlier recording must not land after this one.
+    for id in s.pending.keys_view().to_vec() {
+        if s.pending.get_view(id) is .Some(.Recording) { let _ = s.pending.remove(id) }
+    }
+    s.request_whole(url, Purpose.Recording)
+    s.rev += 1u64
+}
+
+fn State.on_recording(mut s: State, move reply: Reply) {
+    s.rev += 1u64
+    if reply.status != .Ok {
+        s.engine = EngineState.Failed { message: "the recording could not be read" }
+        return
+    }
+    match try s.handshake(reply.data) {
+        .Ok(connected) => s.engine = move connected,
+        .Err(e) => {
+            s.recorded = .None
+            s.note("engine: $e")
+            s.engine = EngineState.Failed { message: "$e" }
+        }
+    }
+}
+
+fn State.handshake(mut s: State, recording: [u8]) -> EngineState fails { nx.engine.EngineError } {
+    let engine = nx.engine.Recorded.open(recording)?
+    let id = s.take_id()
+    let answers = engine.request(nx.engine.hello_request(id.to_u64()).view_of())?
+    if answers.is_empty() { fail nx.engine.EngineError.BadRecording { why: "hello has no answer" } }
+    let hello = nx.engine.decode_hello(answers[0u64].view_of())?
+    let .Some(m) = s.manifest else { fail nx.engine.EngineError.BadRecording { why: "no pack open" } }
+    let found = nx.formats.compare(m.descriptor, hello.descriptor)
+    s.recorded = .Some(move engine)
+    EngineState.Connected {
+        kind: found.kind,
+        fields: found.fields.clone(),
+        synthetic: hello.engine_name == "synthetic",
+    }
+}
+
+// Engine requests take ids from the platform counter; nothing waits for them in `pending`.
+fn State.take_id(mut s: State) -> u32 {
+    s.next_id += 1u32
+    s.next_id
+}
+
+fn State.run_recorded_read(mut s: State) -> Outcome {
+    match s.engine {
+        .Connected { kind, fields, .. } => {
+            if kind == .Blocked {
+                return rejected("engine model differs from the pack: ${std.text.join(fields, ", ")}")
+            }
+        }
+        _ => return rejected("no engine connected"),
+    }
+    let .Some(engine) = std.mem.take(mut s.recorded) else { return rejected("no engine connected") }
+    let id = s.take_id()
+    let result = try read_top(mut engine, id.to_u64())
+    s.recorded = .Some(move engine)
+    match result {
+        .Ok(top) => {
+            s.highlight = peak_per_neuron(top)
+            s.rev += 1u64
+            Outcome.Done
+        }
+        .Err(.NotRecorded) => rejected("the recording has no further answer for this read"),
+        .Err(e) => rejected("engine: $e"),
+    }
+}
+
+fn read_top(mut engine: nx.engine.Recorded, id: u64) -> nx.engine.TopK fails { nx.engine.EngineError } {
+    let request = nx.engine.read_topk_request(id, READ_SITE, READ_K, READ_TEXT)
+    let answers = engine.request(request.view_of())?
+    if answers.is_empty() { fail nx.engine.EngineError.BadRecording { why: "read has no answer" } }
+    nx.engine.decode_topk(answers[0u64].view_of())?
+}
+
+/// Each neuron's largest value over all positions, in neuron order.
+fn peak_per_neuron(top: nx.engine.TopK) -> Vec<(u32, f32)> {
+    let peaks: Map<u32, f32> = Map.new()
+    for i in 0..top.neurons.len() {
+        let neuron = top.neurons[i]
+        let value = top.values[i]
+        match peaks.lookup(neuron) {
+            .Some(best) if best >= value => {},
+            _ => peaks.insert(neuron, value),
+        }
+    }
+    let out: Vec<(u32, f32)> = Vec.new()
+    for neuron in peaks.keys_view() {
+        out.push((neuron, peaks.lookup(neuron) ?? 0.0f32))
+    }
+    out.sort_by { (a: (u32, f32), b: (u32, f32)) -> std.Ordering => a.0.cmp(b.0) }
+    out
+}
