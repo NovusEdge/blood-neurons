@@ -1,0 +1,75 @@
+namespace nx.formats
+
+/// The value has no canonical form; `why` names the reason.
+@derive(Show)
+pub struct NotCanonical { why: str }
+
+// specs/descriptor.md and the Python reference (descriptor.MAX_DEPTH) both say 64.
+// std.json.MAX_DEPTH is 128 and would accept files the reference refuses.
+const MAX_NESTING: u64 = 64u64
+const MAX_INT: u64 = 9_007_199_254_740_991u64
+
+/// Canonical JSON bytes of `v`, equal to `nx_tools.descriptor.canonical_json`. Unlike the
+/// reference it also refuses duplicate object keys, which `std.json.Value` keeps.
+pub fn canonical_json(v: std.json.Value) -> Vec<u8> fails { NotCanonical } {
+    let out = std.bytes.Bytes.new()
+    write_value(mut out, v, 0u64)?
+    out.into_vec()
+}
+
+fn write_value(mut out: std.bytes.Bytes, v: std.json.Value, depth: u64) fails { NotCanonical } {
+    if depth > MAX_NESTING { fail NotCanonical { why: "nested deeper than 64" } }
+    match v {
+        .Null => out.push_str("null"),
+        .Bool { value } => out.push_str(if value { "true" } else { "false" }),
+        .Number { value } => write_integer(mut out, value.text)?,
+        .Str { value } => std.json.push_str(mut out, value),
+        .List { items } => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                write_value(mut out, items[i], depth + 1)?
+            }
+            out.push_byte(']')
+        }
+        .Object { keys, values } => write_object(mut out, keys, values, depth)?,
+    }
+}
+
+fn write_integer(mut out: std.bytes.Bytes, text: str) fails { NotCanonical } {
+    // The spec reads -0 as 0; as_u64 refuses it along with signs, fractions and exponents.
+    if text == "-0" {
+        out.push_byte('0')
+        return
+    }
+    let number = std.json.Value.Number { value: std.json.Number { text: text.clone() } }
+    let .Some(n) = number.as_u64() else {
+        fail NotCanonical { why: "number is not an integer in 0..2^53-1" }
+    }
+    if n > MAX_INT { fail NotCanonical { why: "integer above 2^53-1" } }
+    out.push_u64(n)
+}
+
+fn write_object(
+    mut out: std.bytes.Bytes,
+    keys: buf<str>,
+    values: buf<std.json.Value>,
+    depth: u64,
+) fails { NotCanonical } {
+    let order: Vec<u64> = Vec.new()
+    for i in 0..keys.len() { order.push(i) }
+    // Byte order of UTF-8 is code point order.
+    order.sort_by { (a: u64, b: u64) -> std.Ordering => keys[a].cmp(keys[b]) }
+    out.push_byte('{')
+    for n in 0..order.len() {
+        let i = order[n]
+        if n > 0 {
+            if keys[order[n - 1]] == keys[i] { fail NotCanonical { why: "duplicate object key" } }
+            out.push_byte(',')
+        }
+        std.json.push_str(mut out, keys[i])
+        out.push_byte(':')
+        write_value(mut out, values[i], depth + 1)?
+    }
+    out.push_byte('}')
+}

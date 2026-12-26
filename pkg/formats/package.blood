@@ -1,1 +1,7 @@
-Package { name: "nx.formats", caps: [] }
+Package {
+    name: "nx.formats",
+    caps: [],
+    // Tests read specs/fixtures.
+    test_caps: [.Fs],
+    test_deps: [Dep { name: "verify", source: .Blood }],
+}

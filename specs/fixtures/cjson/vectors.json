@@ -1,0 +1,44 @@
+{
+  "vectors": [
+    {
+      "input": "{\"b\":1,\"a\":2}",
+      "canonical": "{\"a\":2,\"b\":1}",
+      "sha256": "d3626ac30a87e6f7a6428233b3c68299976865fa5508e4267c5415c76af7a772"
+    },
+    {
+      "input": "{\"a\":[3,{\"z\":null,\"y\":true}]}",
+      "canonical": "{\"a\":[3,{\"y\":true,\"z\":null}]}",
+      "sha256": "2fa33bd33fa88082890938f853b40982def797fb3579cc3b0e2e001b091582be"
+    },
+    {
+      "input": "{\"s\":\"\\u001f\\\"\\\\/\"}",
+      "canonical": "{\"s\":\"\\u001f\\\"\\\\/\"}",
+      "sha256": "81302e0007b4a3bed6391a2807508990e0ce68e16f615b6d5158e9fd1ce8f227"
+    },
+    {
+      "input": "{\"é\":\"ü\",\"e\":\"x\"}",
+      "canonical": "{\"e\":\"x\",\"é\":\"ü\"}",
+      "sha256": "78a843aac75c5580f7bbeab84f5758e590d3035fa9a1cdf7c1db20ff95b1bb4c"
+    },
+    {
+      "input": "{\"n\":12}",
+      "canonical": "{\"n\":12}",
+      "sha256": "78e629c92dd3d2d83954a8ea8d607938a69a1c5e828a7e406abcd6ccb1fd0de0"
+    },
+    {
+      "input": "[]",
+      "canonical": "[]",
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    {
+      "input": "{\"k\":\"line\\nbreak\\ttab\"}",
+      "canonical": "{\"k\":\"line\\nbreak\\ttab\"}",
+      "sha256": "d9a39927895ae4e2172792b20486c3c5335518d12a8536d2b7fb2f72fa1b9d4f"
+    }
+  ],
+  "bad": [
+    "1.5",
+    "1e3",
+    "-12"
+  ]
+}

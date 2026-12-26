@@ -1,0 +1,36 @@
+namespace nx.formats
+
+/// A read needed `need` bytes at `at` but the input ended first.
+@derive(Copy, Show)
+pub struct Truncated { at: u64, need: u64 }
+
+fn check(b: [u8], at: u64, need: u64) fails { Truncated } {
+    if at > b.len() || b.len() - at < need { fail Truncated { at, need } }
+}
+
+pub fn read_u8(b: [u8], at: u64) -> u8 fails { Truncated } {
+    check(b, at, 1u64)?
+    b[at]
+}
+
+pub fn read_u16(b: [u8], at: u64) -> u16 fails { Truncated } {
+    check(b, at, 2u64)?
+    b[at].to_u16() | (b[at + 1].to_u16() << 8)
+}
+
+pub fn read_u32(b: [u8], at: u64) -> u32 fails { Truncated } {
+    check(b, at, 4u64)?
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+pub fn read_u64(b: [u8], at: u64) -> u64 fails { Truncated } {
+    // Checked as one read so the error reports all 8 bytes, not the half that ran out.
+    check(b, at, 8u64)?
+    read_u32(b, at)?.to_u64() | (read_u32(b, at + 4)?.to_u64() << 32)
+}
+
+pub fn read_i8(b: [u8], at: u64) -> i8 fails { Truncated } { read_u8(b, at)?.to_i8() }
+
+pub fn read_f32(b: [u8], at: u64) -> f32 fails { Truncated } { std.f32.from_bits(read_u32(b, at)?) }
+
+pub fn put_f32(mut out: std.bytes.Bytes, v: f32) { out.push_u32_le(std.f32.to_bits(v)) }
