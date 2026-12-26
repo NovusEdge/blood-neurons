@@ -23,6 +23,8 @@ SEG_LIMIT = 25_165_824
 PAD_ID = 0xFFFFFFFF
 TOP_LIMIT = 512
 POLES = (0, 1, 255)
+# Codes ascend with the kind names, so ordering by code is ordering by name.
+LINK_KIND_CODES = {"routing_weighted": 0, "weights_only": 1}
 
 
 def _pad8(n):
@@ -181,8 +183,8 @@ def _validate(pack_dir, errors):
         digest = descriptor_hash(descriptor)
         if manifest["descriptor_hash"] != digest:
             errors.append("manifest.json: descriptor_hash does not match the descriptor")
-        if descriptor["meta"].get("hash", digest) != digest:
-            errors.append("manifest.json: meta.hash does not match the descriptor")
+        if descriptor["meta"].get("hash") != digest:
+            errors.append("manifest.json: meta.hash is missing or does not match the descriptor")
     except Exception as e:
         errors.append(f"manifest.json: descriptor: {e}")
     try:
@@ -190,6 +192,15 @@ def _validate(pack_dir, errors):
             errors.append(f"manifest.json: default_lens {manifest['default_lens']} is not in lenses")
     except Exception as e:
         errors.append(f"manifest.json: default_lens: {e}")
+    try:
+        lens_ids = [lens["id"] for lens in manifest["lenses"]]
+        if lens_ids != sorted(set(lens_ids)):
+            errors.append("manifest.json: lenses are not in ascending id order")
+        # Python orders str by code point, which is UTF-8 byte order.
+        if manifest["stats"] != sorted(set(manifest["stats"])):
+            errors.append("manifest.json: stats are not in ascending byte order")
+    except Exception as e:
+        errors.append(f"manifest.json: lenses, stats: {e}")
     _check_segments(pack_dir, manifest["segments"], errors)
     _check_layout(manifest, errors)
     _check_chunks(pack_dir, manifest, errors)
@@ -415,12 +426,20 @@ def _check_detail(cols, manifest, first, count):
     _require(set(lens_pole.tolist()) <= set(POLES), "column lens_pole: unknown pole code")
     _require(bool((lens_tok < manifest["vocab"]["local_count"]).all()), "column lens_tok: local token id out of range")
 
-    link_src = _column(cols, "link_src", "<u4")
-    link_dst = _column(cols, "link_dst", "<u4", len(link_src))
-    link_w = _column(cols, "link_w", "<f4", len(link_src))
-    _check_block_rows(link_src, first, count, "link_src",
-                      (link_src.tolist(), (-np.abs(link_w)).tolist(), link_dst.tolist()))
-    _check_neuron_ids(link_dst, manifest, "link_dst")
+    link_nid = _column(cols, "link_nid", "<u4")
+    link_dir = _column(cols, "link_dir", "|u1", len(link_nid))
+    link_other = _column(cols, "link_other", "<u4", len(link_nid))
+    link_w = _column(cols, "link_w", "<f4", len(link_nid))
+    link_kind = _column(cols, "link_kind", "|u1", len(link_nid))
+    _require(bool((link_dir <= 1).all()), "column link_dir: must be 0 or 1")
+    _require(set(link_kind.tolist()) <= set(LINK_KIND_CODES.values()), "column link_kind: unknown kind code")
+    _check_block_rows(link_nid, first, count, "link_nid",
+                      (link_nid.tolist(), link_dir.tolist(), (-np.abs(link_w)).tolist(), link_other.tolist(),
+                       link_kind.tolist()))
+    _check_neuron_ids(link_other, manifest, "link_other")
+    # A link's source has the lower id, which pins the direction of every row.
+    _require(bool(np.where(link_dir == 0, link_other > link_nid, link_other < link_nid).all()),
+             "column link_dir: direction contradicts the ids")
 
     stat_nid = _column(cols, "stat_nid", "<u4")
     stat_pole = _column(cols, "stat_pole", "|u1", len(stat_nid))

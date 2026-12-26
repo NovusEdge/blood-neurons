@@ -12,6 +12,9 @@ from .descriptor import descriptor_hash
 DESCRIPTOR = Path(__file__).resolve().parents[3] / "specs" / "fixtures" / "descriptor" / "dense_min.json"
 LAYERS, WIDTH, VOCAB = 2, 8, 32
 STEER, DRIVERS = 0, 1
+# Tokens 0 and 2 are never referenced, so a pack's local token ids differ from the tokenizer ids.
+USED_TOKENS = [t for t in range(VOCAB) if t not in (0, 2)]
+ENUMS = {"confidence_flag": ["ok", "low"]}
 SPECIAL_TOKENS = {5: " cat", 6: "\n"}
 
 
@@ -33,26 +36,41 @@ def _lens_rows(neuron):
     for lens, per_pole in ((STEER, 3), (DRIVERS, 2)):
         for pole in (0, 1):
             for rank in range(per_pole):
-                token = (neuron + pole * 16 + rank + (1 if lens == STEER else 9)) % VOCAB
+                index = neuron + pole * 16 + rank + (0 if lens == STEER else 8)
                 score = None if lens == STEER else (1 if pole == 0 else -1) * (per_pole - rank) / 4
-                yield (lens, neuron, pole, rank, token, score)
+                yield (lens, neuron, pole, rank, USED_TOKENS[index % len(USED_TOKENS)], score)
+        if lens == STEER and neuron == 2:  # a row without a pole: in the detail tier, never in the map tier
+            yield (lens, neuron, 255, 0, 1, None)
 
 
 def _link_rows(neuron):
-    targets = [(WIDTH + neuron, 1), (WIDTH + (neuron + 1) % WIDTH, -1)]
-    for target, sign in sorted(targets):
-        yield (neuron, target, sign, (neuron + 1) / 10, "weights_only")
+    """Layer 0 links: two into layer 1 with equal weights; neuron 0 also has ties and a same-layer link."""
+    weight = (neuron + 1) / 10
+    rows = [(neuron, target, sign, weight, "weights_only")
+            for target, sign in ((WIDTH + neuron, 1), (WIDTH + (neuron + 1) % WIDTH, -1))]
+    if neuron == 0:
+        rows.append((0, 1, 1, 0.75, "routing_weighted"))
+        rows.append((0, WIDTH, -1, weight, "routing_weighted"))
+    yield from sorted(rows, key=lambda r: (r[1], r[4]))
 
 
 def _stat_rows(neuron):
-    yield (neuron, 0, "steer_kl", (neuron + 1) / 16)
-    yield (neuron, 1, "steer_kl", (neuron + 1) / 32)
-    yield (neuron, 0, "supported_BH", float(neuron % 2 == 0))
-    yield (neuron, 1, "supported_BH", float(neuron % 4 == 0))
+    """The last neuron of each layer is not in the catalog, and neuron 15 was never steered."""
+    yield (neuron, 255, "act_scale", (neuron + 1) / 4)
+    in_catalog = neuron % WIDTH != WIDTH - 1
+    if in_catalog:
+        yield (neuron, 0, "confidence_flag", float(neuron % 2))
+        yield (neuron, 1, "confidence_flag", 0.0)
+    if neuron != LAYERS * WIDTH - 1:
+        yield (neuron, 0, "steer_kl", (neuron + 1) / 16)
+        yield (neuron, 1, "steer_kl", (neuron + 1) / 32)
+    if in_catalog:
+        yield (neuron, 0, "supported_BH", float(neuron % 2 == 0))
+        yield (neuron, 1, "supported_BH", float(neuron % 4 == 0))
 
 
 def build(root, bad_link: bool = False) -> None:
-    """Write the dataset into `root`. `bad_link` sets link_window to 0, so every link breaks it."""
+    """Write the dataset into `root`. `bad_link` sets link_window to 0, so links into layer 1 break it."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     descriptor_bytes = DESCRIPTOR.read_bytes()
@@ -78,7 +96,8 @@ def build(root, bad_link: bool = False) -> None:
         table("neurons", layer, [(n, layer, 0, n % WIDTH, "mlp") for n in neurons])
         xy = np.array([((i % 4 + 0.5) / 4, (i // 4 + 0.5) / 2) for i in range(WIDTH)], dtype="<f4")
         listed("layout", layer, *DS.write_layout(root, layer, xy, np.arange(WIDTH), "4x2", method="tiny-grid"))
-        table("lens", layer, [row for n in neurons for row in _lens_rows(n)])
+        table("lens", layer, sorted((row for n in neurons for row in _lens_rows(n)),
+                                    key=lambda r: (r[1], r[0], r[2], r[3])))
         table("links", layer, [row for n in neurons if layer + 1 < LAYERS for row in _link_rows(n)])
         table("stats", layer, [row for n in neurons for row in _stat_rows(n)])
 
@@ -86,7 +105,7 @@ def build(root, bad_link: bool = False) -> None:
         "schema": DS.SCHEMA,
         "descriptor_hash": digest,
         "params": {"link_window": 0 if bad_link else 1},
-        "enums": {},
+        "enums": ENUMS,
         "shards": shards,
         "sources": [{"name": "nx-tiny", "revision": "1", "licence": "apache-2.0"}],
     })
