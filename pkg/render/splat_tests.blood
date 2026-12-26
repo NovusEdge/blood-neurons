@@ -274,15 +274,74 @@ test "a point is a dot when far, grows when near and stops growing" {
     let p = Points {}
     p.push(Vec3 { x: 0.0, y: 0.0, z: 0.0 }, Rgb { r: 255u8, g: 255u8, b: 255u8 }, 0u8)
     let areas: Vec<u64> = []
-    for distance in [400.0f32, 4.5, 1.5, 0.2] {
+    for distance in [400.0f32, 4.5, 1.5, 0.1, 0.07] {
         let f = frame(200u32, 200u32)
         render(mut f, Camera { distance, ..front() }, p, [])
         areas.push(lit(f, 64u8))
     }
     // 5 x 5 less its corners is about the least that reads as a dot and not a speck.
     assert areas[0] >= 13u64
-    assert areas[1] > areas[0] && areas[2] > areas[1]
-    assert areas[3] == areas[2]
+    assert areas[1] > areas[0] && areas[2] > areas[1] && areas[3] > areas[2]
+    assert areas[4] == areas[3]
+}
+
+// Two discs on the view axis, the red one nearer the camera and a little to the left.
+fn two_spheres(near_first: bool) -> Points {
+    let p = Points { look: Look { radius: 0.4 } }
+    let near = Vec3 { x: -0.1, y: 0.0, z: 1.0 }
+    let far = Vec3 { x: 0.1, y: 0.0, z: 0.0 }
+    let red = Rgb { r: 255u8, g: 0u8, b: 0u8 }
+    let green = Rgb { r: 0u8, g: 255u8, b: 0u8 }
+    if near_first {
+        p.push(near, red, 1u8)
+        p.push(far, green, 1u8)
+    } else {
+        p.push(far, green, 1u8)
+        p.push(near, red, 1u8)
+    }
+    p
+}
+
+test "the nearer sphere hides the farther one, whichever is drawn first" {
+    let a = frame(128u32, 128u32)
+    let b = frame(128u32, 128u32)
+    render(mut a, front(), two_spheres(true), [])
+    render(mut b, front(), two_spheres(false), [])
+    assert a.rgba == b.rgba
+    let (r, g, _, _) = pixel(a, 66u64, 64u64)
+    assert r > 60u8 && g < 90u8
+    // Past the near disc's right edge the far one shows.
+    let shows = 0u64
+    for x in 64..128u64 {
+        if pixel(a, x, 64u64).1 > 60u8 { shows += 1u64 }
+    }
+    assert shows > 0u64
+}
+
+test "shading lights a sphere from one side and 0 leaves it flat" {
+    let p = Points { look: Look { radius: 0.5 } }
+    p.push(Vec3 { x: 0.0, y: 0.0, z: 0.0 }, Rgb { r: 200u8, g: 120u8, b: 40u8 }, 0u8)
+    let f = frame(128u32, 128u32)
+    render(mut f, front(), p, [])
+    // The radius is about 22 px; the light is upper left.
+    let lit_side = pixel(f, 56u64, 54u64).0
+    let dark_side = pixel(f, 72u64, 74u64).0
+    assert lit_side > dark_side + 40u8
+    p.look = Look { radius: 0.5, shading: 0.0 }
+    render(mut f, front(), p, [])
+    let centre = pixel(f, 64u64, 64u64)
+    assert centre == (200u8, 120u8, 40u8, 255u8)
+    assert pixel(f, 56u64, 54u64) == centre && pixel(f, 72u64, 74u64) == centre
+}
+
+test "pointing anywhere on a big sphere picks it" {
+    let p = Points { look: Look { radius: 0.5 } }
+    p.push(Vec3 { x: 0.0, y: 0.0, z: 0.0 }, Rgb { r: 255u8, g: 255u8, b: 255u8 }, 0u8)
+    let f = frame(128u32, 128u32)
+    render(mut f, front(), p, [])
+    // 18 px from the centre, outside the 8 px slack that picks a small point.
+    assert pick(f, p, 82.0, 64.0, 8.0) == .Some(0u32)
+    assert pick(f, p, 120.0, 64.0, 8.0) == .None
 }
 
 test "a dense sheet keeps its shade instead of turning white" {

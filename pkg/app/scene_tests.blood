@@ -101,6 +101,36 @@ test "supported mode dims only the unsupported neurons" {
     }
 }
 
+/// Pixels of the frame that are not background.
+fn covered(s: State) -> u64 {
+    let sc = Scene {}
+    build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+    let f = nx.render.Frame.new()
+    let _ = f.resize(640u32, 360u32)
+    nx.render.render(mut f, s.cam, sc.pts, [])
+    let shown = 0u64
+    for i in 0..640u64 * 360u64 {
+        if f.rgba[i * 4 + 2] >= 60u8 { shown += 1u64 }
+    }
+    shown
+}
+
+test "a larger sphere size covers more of the map, and reset restores it" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let _ = apply(mut s, .Resize { w: 640u32, h: 360u32 })
+        let _ = apply(mut s, .OpenPack { url: "pack://t" })
+        settle(mut s, TINY)?
+        let before = covered(s)
+        let rev = s.rev
+        let _ = apply(mut s, .SetLook { look: LookSettings { size: 2.0, ..s.look } })
+        assert s.rev != rev
+        assert covered(s) > 2u64 * before
+        let _ = apply(mut s, .ResetLook)
+        assert covered(s) == before
+    }
+}
+
 test "a block without its map chunk is drawn from the overview cells" {
     provide { std.sys.Host } {
         let s = State.new(.Native)

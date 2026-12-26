@@ -36,7 +36,8 @@ pub fn Camera.pan(c: Camera, dx: f32, dy: f32) -> Camera {
     Camera { target, ..c }
 }
 
-const FRAME_MARGIN: f32 = 1.08
+// Framing fits centres; the rest is room for the spheres round the outermost ones.
+const FRAME_MARGIN: f32 = 1.16
 // A pack of one point, or of points on one spot, would otherwise put the eye on top of it.
 const MIN_FRAMING_DISTANCE: f32 = 2.0
 

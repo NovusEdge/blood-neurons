@@ -1,9 +1,36 @@
 namespace nx.render
 
-/// Parallel arrays, one entry per point. The kernel radius follows the point's depth; `size`
-/// 1 or 2 adds that many pixels to it (larger values count as 2). Class 0 points are also dimmed
-/// where they pile up and behind the camera's target, so that classes 1 and 2 stand out.
-pub struct Points { pos: Vec<Vec3> = [], color: Vec<Rgb> = [], size: Vec<u8> = [] }
+@derive(Copy, Eq)
+pub enum LookStyle {
+    /// Shaded spheres that occlude each other.
+    Sphere,
+    /// Additive Gaussians at every size.
+    Glow,
+    /// `Sphere` without the shading.
+    Flat,
+}
+
+/// How points are drawn.
+@derive(Copy, Eq)
+pub struct Look {
+    /// World radius of a neuron.
+    radius: f32 = 0.05,
+    /// Least radius on screen, in pixels. Above 2 it also holds in crowded views.
+    min_px: u8 = 2u8,
+    /// 0 is flat colour, 1 full diffuse light and highlight.
+    shading: f32 = 1.0,
+    style: LookStyle = .Sphere,
+}
+
+/// Parallel arrays, one entry per point. The radius on screen follows the point's depth; `size`
+/// 1 or 2 adds that many pixels to it (larger values count as 2). Class 0 points also fade
+/// behind the camera's target, and glow ones are dimmed where they pile up.
+pub struct Points {
+    pos: Vec<Vec3> = [],
+    color: Vec<Rgb> = [],
+    size: Vec<u8> = [],
+    look: Look = Look {},
+}
 
 pub fn Points.clear(mut p: Points) {
     p.pos.clear()
@@ -23,7 +50,7 @@ pub struct Line { a: Vec3, b: Vec3, color: Rgb }
 pub const MAX_W: u32 = 1280u32  // 720p until 1080p is measured on the owner's laptop (D1)
 pub const MAX_H: u32 = 720u32
 
-// A kernel is at most 17 rows tall, so with bands of 16 rows or more it touches at most two.
+// A glow kernel is at most 17 rows tall, so with bands of 16 rows or more it touches at most two.
 const MIN_BAND_ROWS: u64 = 16u64
 const DEFAULT_BANDS: u32 = 12u32
 
@@ -52,6 +79,12 @@ pub struct Frame {
     priv band_points: Vec<u32>,
     priv kernels: Vec<u16>,
     priv tone: Vec<u8>,
+    /// Nearest disc of each pixel: depth bits above the point index, `u64.MAX` for none. Equal
+    /// depths go to the lower index, so the image does not depend on the order of drawing.
+    priv nearest: Vec<u64>,
+    /// Whether the last `render` drew any disc, and so filled `nearest`.
+    priv has_discs: bool,
+    priv spheres: Spheres,
 }
 
 pub fn Frame.new() -> Frame {
@@ -73,6 +106,9 @@ pub fn Frame.new() -> Frame {
         band_points: [],
         kernels: kernel_table(),
         tone: tone_table(),
+        nearest: Vec.filled(1u64, std.u64.MAX),
+        has_discs: false,
+        spheres: Spheres.new(),
     }
 }
 
@@ -88,6 +124,8 @@ pub fn Frame.resize(mut f: Frame, w: u32, h: u32) -> bool {
     f.rgba = Vec.filled(pixels * 4, 0u8)
     f.acc = Vec.filled(pixels * 4, 0u16)
     f.projected = 0u64
+    f.nearest = Vec.filled(pixels, std.u64.MAX)
+    f.has_discs = false
     true
 }
 

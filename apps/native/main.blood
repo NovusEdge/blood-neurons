@@ -91,10 +91,10 @@ fn new_screen() -> Screen {
 /// The map slot of the open window in points, and the pixel size to render it at.
 fn map_slot(
     r: ui.app.Runner<ui.app.Main, nx.view.ViewMsg>,
-    s: nx.app.State,
+    h: Host,
 ) -> Option<(ui.Rect, u32, u32)> needs { ui.WindowHost } {
     let .Some(info) = r.window(ui.app.MAIN) else { return .None }
-    let slot = nx.view.map_rect(s, info.w, info.h)
+    let slot = nx.view.map_rect(h.s, h.u, info.w, info.h)
     let (w, h) = fit_size(slot.w * info.scale, slot.h * info.scale)
     .Some((slot, w, h))
 }
@@ -129,7 +129,7 @@ fn Screen.refresh(
     mut h: Host,
     force: bool,
 ) -> bool needs { ui.WindowHost } {
-    let .Some(found) = map_slot(r, h.s) else { return false }
+    let .Some(found) = map_slot(r, h) else { return false }
     let (_, width, height) = found
     let _ = nx.app.apply(mut h.s, .Resize { w: width, h: height })
     let resized = sc.frame.resize(width, height)
@@ -160,7 +160,7 @@ fn Screen.refresh(
 /// Hovers what is under the pointer in the frame last rendered.
 fn Screen.hover(sc: Screen, r: ui.app.Runner<ui.app.Main, nx.view.ViewMsg>, mut h: Host) needs { ui.WindowHost } {
     let .Some((x, y)) = h.s.pointer else { return }
-    let .Some(found) = map_slot(r, h.s) else { return }
+    let .Some(found) = map_slot(r, h) else { return }
     let (slot, fw, fh) = found
     let (px, py) = to_frame_px(x, y, slot, fw, fh)
     nx.app.hover_at(mut h.s, sc.scene, sc.frame, px, py)

@@ -162,6 +162,34 @@ test "a long drag on the map orbits and does not click; a press that stays does"
     }
 }
 
+// A drag that reached the map would orbit it while a slider is being moved.
+test "a drag on the settings panel changes a setting and never reaches the map" {
+    provide { std.sys.Host } {
+        let a = Harness { s: opened()?, u: UiState { settings: true }, got: Vec.new() }
+        let w = ui.Scene.open<ViewMsg>(256u64, VW, VH)
+        w.prefer(.Instant)
+        frame(mut w, a)
+
+        let changed = false
+        // Down the panel in steps finer than a slider is high.
+        let y = TOPBAR_H + 4.0
+        while y < 400.0 {
+            send(mut w, mut a, .Down { x: VW - 250.0, y })
+            send(mut w, mut a, .Move { x: VW - 100.0, y })
+            send(mut w, mut a, .Up { x: VW - 100.0, y })
+            for i in 0..a.got.len() {
+                if a.got[i] is .Cmd { c } && c is .SetLook { .. } { changed = true }
+            }
+            let seen = kinds(a.got)
+            assert !seen.contains("start") && !seen.contains("drag") && !seen.contains("click")
+            a.got.clear()
+            frame(mut w, a)
+            y += 8.0
+        }
+        assert changed
+    }
+}
+
 test "the map reports the pointer from its own corner, under a tooltip too" {
     provide { std.sys.Host } {
         let a = Harness { s: opened()?, u: UiState {}, got: Vec.new() }

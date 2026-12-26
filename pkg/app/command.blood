@@ -8,6 +8,7 @@ pub enum Command {
     FlyToLayer { layer: u32 }, FlyToNeuron { id: u32 }, Home,
     Hover { id: Option<u32> }, Select { id: Option<u32> }, PointerAt { x: f32, y: f32 },
     SetLens { lens: u32 }, SetMode { mode: Mode },
+    SetLook { look: LookSettings }, ResetLook,
     Search { query: str }, ClearSearch,
     ConnectRecorded { url: str }, RunRecordedRead
 }
@@ -48,6 +49,8 @@ pub fn apply(mut s: State, move c: Command) -> Outcome {
         .PointerAt { x, y } => s.point_at(x, y),
         .SetLens { lens } => s.set_lens(lens),
         .SetMode { mode } => s.set_mode(mode),
+        .SetLook { look } => s.set_look(look),
+        .ResetLook => s.set_look(LookSettings {}),
         .Search { query } => s.search(query),
         .ClearSearch => s.clear_search(),
         .ConnectRecorded { url } => {

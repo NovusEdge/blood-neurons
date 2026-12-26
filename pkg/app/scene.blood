@@ -21,6 +21,7 @@ pub fn build_scene(mut sc: Scene, s: State, budget: u64) {
     sc.pts.clear()
     sc.lines.clear()
     sc.ids.clear()
+    sc.pts.look = s.render_look()
     let .Some(m) = s.manifest else { return }
     let scale = std.num.max(m.params.xy_scale, 1u32).to_f32()
     add_neurons(mut sc, s, scale, budget)
@@ -90,7 +91,7 @@ fn add_neurons(mut sc: Scene, s: State, scale: f32, budget: u64) {
                     let supported = layer.flags[row] & 3u8 != 0u8
                     let bright = layer.bright[row]
                     let shown = if s.mode == .Supported && !supported { bright / 4u8 } else { bright }
-                    sc.pts.push(at, ramp(shown), 0u8)
+                    sc.pts.push(at, ramp_at(shown, s.look.floor), 0u8)
                 }
                 sc.ids.push(id)
             }
@@ -105,7 +106,7 @@ fn add_cells(mut sc: Scene, s: State, scale: f32) {
         let b = o.lod_range[c].to_u64()
         if s.maps[b].is_some() { continue }
         let at = world(s.blocks[b].layer, o.lod_x[c].to_f32() / scale, o.lod_y[c].to_f32() / scale)
-        sc.pts.push(at, ramp(o.lod_b[c]), 0u8)
+        sc.pts.push(at, ramp_at(o.lod_b[c], s.look.floor), 0u8)
         sc.ids.push(NO_NEURON)
     }
 }

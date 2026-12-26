@@ -35,6 +35,7 @@ pub enum ViewMsg {
     Recentre
     /// Swallows a key.
     Nothing
+    ToggleSettings
 }
 
 pub struct UiState {
@@ -49,11 +50,14 @@ pub struct UiState {
     drag_last: Option<(f32, f32)> = .None,
     drag_height: f32 = 0.0,
     pan_mode: bool = false,
+    /// The settings panel takes the neuron panel's place beside the map, so that nothing done
+    /// on it can reach the map.
+    settings: bool = false,
 }
 
 /// Where the map sits in a `vw` by `vh` window. The host renders a frame of this size.
-pub fn map_rect(s: nx.app.State, vw: f32, vh: f32) -> ui.Rect {
-    let panel = if s.selected.is_some() { PANEL_W } else { 0.0 }
+pub fn map_rect(s: nx.app.State, u: UiState, vw: f32, vh: f32) -> ui.Rect {
+    let panel = if s.selected.is_some() || u.settings { PANEL_W } else { 0.0 }
     ui.Rect { x: 0.0, y: TOPBAR_H, w: std.f32.max(vw - panel, 1.0), h: std.f32.max(vh - TOPBAR_H, 1.0) }
 }
 
@@ -93,7 +97,7 @@ pub fn to_commands(s: nx.app.State, u: UiState, m: ViewMsg) -> Vec<nx.app.Comman
             out.push(.FlyToNeuron { id })
             out.push(.Select { id: .Some(id) })
         }
-        .DragStart { .. } | .Draft { .. } | .ToggleHud | .TogglePan | .Nothing => {},
+        .DragStart { .. } | .Draft { .. } | .ToggleHud | .TogglePan | .Nothing | .ToggleSettings => {},
     }
     out
 }
@@ -107,6 +111,7 @@ pub fn track(mut u: UiState, m: ViewMsg) {
         }
         .Drag { x, y } => u.drag_last = .Some((x, y)),
         .TogglePan => u.pan_mode = !u.pan_mode,
+        .ToggleSettings => u.settings = !u.settings,
         .Draft { text } => u.query_draft = text.clone(),
         .ToggleHud => u.hud = !u.hud,
         .Cmd { .. } | .Pointer { .. } | .Wheel { .. } | .Click | .PickModel { .. } | .PickNeuron { .. }
@@ -156,7 +161,7 @@ pub fn draw(s: nx.app.State, u: UiState, map: MapSlot, mut v: ui.View<ViewMsg>) 
             draw_error(message, s.pack_url, mut v)
             return
         }
-        let area = map_rect(s, window.w, window.h)
+        let area = map_rect(s, u, window.w, window.h)
         v.row("body", ui.Box { w: .Fill, h: .Fill }, |mut v| {
             v.zstack_box(ui.Box { w: .Fixed { pt: area.w }, h: .Fixed { pt: area.h } }, |mut v| {
                 draw_map(map, area, mut v)
@@ -165,7 +170,11 @@ pub fn draw(s: nx.app.State, u: UiState, map: MapSlot, mut v: ui.View<ViewMsg>) 
                 draw_results(s, mut v)
                 if u.hud { draw_hud(s, u, mut v) }
             })
-            if s.selected is .Some(id) { draw_panel(s, id, mut v) }
+            if u.settings {
+                draw_settings(s, mut v)
+            } else if s.selected is .Some(id) {
+                draw_panel(s, id, mut v)
+            }
         })
     })
 }

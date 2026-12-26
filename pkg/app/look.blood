@@ -1,0 +1,72 @@
+namespace nx.app
+
+/// What the settings panel changes. `Command.SetLook` clamps each value into its range below.
+@derive(Copy, Eq)
+pub struct LookSettings {
+    /// Sphere radius in neuron spacings.
+    size: f32 = 0.5,
+    /// Least radius on screen, in pixels.
+    min_px: u32 = 2u32,
+    /// How bright a neuron of brightness 0 is drawn.
+    floor: f32 = 0.8,
+    /// 0 is flat colour, 1 full light and highlight.
+    shading: f32 = 1.0,
+    style: nx.render.LookStyle = .Sphere,
+}
+
+pub const SIZE_LEAST: f32 = 0.1
+pub const SIZE_MOST: f32 = 2.0
+pub const MIN_PX_MOST: u32 = 8u32
+pub const FLOOR_LEAST: f32 = 0.2
+// The floor at which `RAMP_LOW` is used as it is.
+const FLOOR_OF_RAMP_LOW: f32 = 0.8
+// A pack of a few neurons would otherwise get spheres as wide as the gap between layers.
+const SPACING_MOST: f32 = 0.3
+
+fn LookSettings.clamped(look: LookSettings) -> LookSettings {
+    LookSettings {
+        size: std.f32.clamp(look.size, SIZE_LEAST, SIZE_MOST),
+        min_px: std.num.clamp(look.min_px, 1u32, MIN_PX_MOST),
+        floor: std.f32.clamp(look.floor, FLOOR_LEAST, 1.0),
+        shading: std.f32.clamp(look.shading, 0.0, 1.0),
+        ..look
+    }
+}
+
+fn State.set_look(mut s: State, look: LookSettings) -> Outcome {
+    if !std.f32.is_finite(look.size) || !std.f32.is_finite(look.floor) || !std.f32.is_finite(look.shading) {
+        return rejected("look values must be finite")
+    }
+    let next = look.clamped()
+    if next != s.look {
+        s.look = next
+        s.rev += 1u64
+    }
+    Outcome.Done
+}
+
+/// The settings as the renderer takes them, with the size turned into a world radius.
+fn State.render_look(s: State) -> nx.render.Look {
+    let spacing = SPACING_MOST
+    if s.manifest is .Some(m) {
+        let per_layer = m.descriptor.neuron_count / std.num.max(m.descriptor.layers, 1u32)
+        spacing = std.f32.min(SHEET / std.f32.sqrt(std.num.max(per_layer, 1u32).to_f32()), SPACING_MOST)
+    }
+    nx.render.Look {
+        radius: s.look.size * spacing,
+        min_px: s.look.min_px.to_u8(),
+        shading: s.look.shading,
+        style: s.look.style,
+    }
+}
+
+/// `ramp` with its low end lifted or lowered to the brightness floor.
+pub fn ramp_at(brightness: u8, floor: f32) -> nx.render.Rgb {
+    let level = floor / FLOOR_OF_RAMP_LOW
+    let low = nx.render.Rgb {
+        r: std.f32.min(RAMP_LOW.r.to_f32() * level, 255.0).to_u8(),
+        g: std.f32.min(RAMP_LOW.g.to_f32() * level, 255.0).to_u8(),
+        b: std.f32.min(RAMP_LOW.b.to_f32() * level, 255.0).to_u8(),
+    }
+    ramp_between(low, brightness)
+}

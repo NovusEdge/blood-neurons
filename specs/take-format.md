@@ -43,6 +43,8 @@ A command is an object with one member: the variant name, with an object of its 
 | `SetCamera` | `cam`: `{"target": {"x", "y", "z"}, "distance", "yaw", "pitch", "fov_deg"}`, all numbers |
 | `Orbit` | `dyaw`, `dpitch`: number, radians |
 | `Zoom` | `factor`: number |
+| `SetLook` | `size`: number, sphere radius in neuron spacings; `min_px`: integer; `floor`, `shading`: number; `style`: `"Sphere"`, `"Glow"` or `"Flat"` |
+| `ResetLook` | none |
 | `Pan` | `dx`, `dy`: number, view heights the picture moves right and down |
 | `FlyToLayer` | `layer`: uint32 |
 | `FlyToNeuron` | `id`: uint32 |

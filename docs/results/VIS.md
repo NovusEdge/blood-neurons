@@ -1,4 +1,4 @@
-# VIS: visible points and panning
+# VIS: visible neurons, spheres, settings and panning
 
 ## Why the points were invisible
 
@@ -9,40 +9,31 @@
 | Ramp low colour (22,34,110) | a single hit tonemaps to about (31,47,123), dim navy on black |
 | `home_camera` framed the model's layer box with the vertical field of view only | on the 16-neuron fixture the points spanned about 40% of the height |
 
-On a real 295k pack at the home view (distance about 88, 676 px high) a layer sheet is about 56 px and neighbouring neurons are about 0.6 px apart, so radius cannot simply be raised for every view.
+## How neurons are drawn
 
-## Fixes
-
-- Radius follows depth: `0.05 * focal / depth`, clamped to 2..6 px.
-- The ceiling drops to 3 px above 30,000 visible points, and radius becomes 1 above 100,000.
-- Where points pile up, class 0 is dimmed by one exposure factor per frame, and points behind the camera target fade to 30%.
-- The low colour is now (70,116,204).
+- Each neuron has a world radius (size setting x neuron spacing), so its size on screen follows perspective, up to 96 px.
+- From 3 px it is a shaded sphere: a light from the upper left, a highlight and a darker rim. A depth test keeps the nearest one per pixel, with ties broken by point index, so frames do not depend on point order.
+- Below 3 px it is an additive Gaussian, so a dense pack stays a cloud.
+- Two tap budgets bound the frame. Glow points get a lower radius ceiling as more of them are on screen. Spheres all shrink by one factor when their total area is too large, and those under 3 px become glow. A minimum size of 3 px or more set by the user overrides both.
+- Where glow points pile up, class 0 is dimmed by one exposure factor per frame, and points behind the camera target fade to 30%.
 - The overview frames the bounding box of its cells, unless the user has already moved the camera.
 
-### Limits
+On the full 295k home view neighbouring neurons are about 0.6 px apart, so they are drawn as glow there. Spheres appear when zoomed in far enough.
 
-- With more than 100,000 points in view, class 0 points are 1 px radius (3x3), below the 2 px floor used elsewhere. A larger radius did not fit the frame budget.
-- The radius steps at 30,000 and 100,000 visible points, which can show as a pop while zooming.
-- In a fully dense home view, single bright neurons barely stand out.
-- Looking face-on through all layers, the centre still saturates to a white block.
+## Settings
 
-## Timing
+The Settings button opens a panel beside the map. Changes apply while dragging, and nothing done on the panel orbits or pans the map.
 
-Release build, one thread, 1280x720, 294,912 points, 60 frames, three interleaved runs of base `80febb8` and this branch in the same Daytona sandbox. Milliseconds, p50.
-
-| Scene | Before | After |
+| Control | Range | Default |
 | --- | --- | --- |
-| A4 benchmark (three size classes in equal thirds) | 12.5 to 12.7 | 15.2 to 15.8 |
-| A4 points, all class 0 | 9.2 to 9.6 | 12.7 to 13.1 |
-| Home view of 32 sheets x 9216 neurons | 8.5 to 9.2 | 11.3 to 11.8 |
-| Mid distance | 4.6 to 4.9 | 6.0 to 6.2 |
-| Near | 8.9 to 9.4 | 11.6 to 11.9 |
+| Sphere size, in neuron spacings | 0.1 to 2 | 0.5 |
+| Minimum size | 1 to 8 px | 2 px |
+| Brightness floor | 0.2 to 1 | 0.8 |
+| Shading (0 is flat colour) | 0 to 1 | 1 |
+| Style | Sphere, Glow, Flat | Sphere |
+| Reset to defaults | | |
 
-The splat renderer is about 30% slower. The realistic home view is at the 11.5 ms budget and the A4 synthetic is over it; A4p had already measured that one at 12.4 ms.
-
-## Golden frame
-
-`docs/results/vis-golden.png` (320x180, the 2000-point test cloud) shows soft overlapping dots in blue, violet, pink and white on black, separate at the edges and near white in the dense centre.
+The settings are commands (`SetLook`, `ResetLook`), so takes record and replay them. They are not kept across sessions. The sliders are drawn in `pkg/view/settings.blood` because `ui.kit`'s slider is not exported by any package of ui 0.0.24.
 
 ## Panning
 
@@ -52,18 +43,30 @@ The splat renderer is about 30% slower. The realistic home view is at the 11.5 m
 | `P` or the Pan button | Left drag pans instead of orbiting |
 | `F` or the Recentre button | Fly to the selected neuron, or to the whole pack when none is selected |
 
-Pan is a command (`Pan {dx, dy}`, in view heights), so takes carry it. A pan is exact at the target's depth, and nearer points move further. Arrows do nothing while the search field has focus. Right drag and shift drag are not possible because ui 0.0.24 drag events carry no button or modifiers.
+Pan is a command (`Pan {dx, dy}`, in view heights). A pan is exact at the target's depth, and nearer points move further. Arrows do nothing while the search field has focus. ui 0.0.24 drag events carry no button or modifiers, so there is no right or shift drag. The browser host sends no arrow key codes, so the vendored `host.js` does (`web/vendor/ui-web.patch`).
 
-The browser host of ui 0.0.24 sends no arrow key codes, so the vendored `host.js` now does (`web/vendor/ui-web.patch`).
+The HUD shows frame time with one decimal.
+
+## Timing
+
+Native release build, one thread, 1280x720, 294,912 points, p50 of 60 frames, in the same Daytona sandbox. "Before" is `7b76d2e`, the Gaussian renderer. The web build was not timed at this size.
+
+| Scene | Before | After |
+| --- | --- | --- |
+| A4 benchmark | 15.5 ms | 17.3 ms |
+| Home view of 32 sheets x 9216 neurons | 11.1 ms | 11.9 ms |
+| Mid distance | 5.9 ms | 8.9 ms |
+| Near | 11.4 ms | 22.4 ms |
+| Close | 11.5 ms | 22.4 ms |
+| Home view, minimum size 3 px | | 22.5 ms |
+| Home view, minimum size 8 px | | 55.5 ms |
+
+Views where spheres cover much of the screen are about 6 ms over a 60 fps frame. Most of that is per-pixel work (depth buffer and shading), so lowering the sphere budget further gains little.
 
 ## Checks
 
-- `scripts/check.sh` exits 0: 207 Blood tests, 188 pytest, bun with no failures.
-- The web e2e passes. It drags (24, 12) in pan mode and the picture moves (24.8, 12.5); ArrowRight moves it (-56.3, -0.1).
+- `scripts/check.sh` exits 0: 219 Blood tests, 188 pytest, 13 bun.
+- The web e2e passes. It drags in pan mode, pans with an arrow key, drags the size slider, and checks that a drag and a wheel step on the settings panel leave the map unchanged.
+- Native under Xvfb (X11): arrow keys pan, the Settings panel opens, the size slider changes the spheres while dragging, and a drag on the panel leaves the map unchanged. Wayland was not run.
 
-## What to try
-
-1. Open the preview and check that the whole pack fills the view.
-2. Zoom in and out with the wheel and watch the dot size.
-3. Press `P` and drag, then use the arrows, then `F`.
-4. Select a neuron, pan away and press `F`.
+Screenshots: `vis-spheres.png`, `vis-settings.png`, `vis-golden.png` (the glow path, unchanged).

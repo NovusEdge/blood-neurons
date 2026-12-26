@@ -23,6 +23,7 @@ URL = BASE + "?hud=1&debug=1"
 QUERY = os.environ.get("NX_QUERY", " cat")
 OUT = Path(__file__).resolve().parents[3] / "out" / "web"
 
+SIZE_SLIDER_ABOVE_STYLE = 185
 TEXTS = "() => window.__nxFrame?.texts ?? []"
 SLOT = "() => window.__nxFrame?.surfaces.find(s => s.slotId === 1 && s.visible)?.rect"
 # Backing size of the map canvas, and how many pixels differ from its top left one.
@@ -118,6 +119,47 @@ def check_pan(page, check):
     return {"drag": moved, "arrow": arrowed}
 
 
+def check_settings(page, check):
+    """A slider changes the map while it is dragged, and nothing on the panel moves the camera."""
+    page.mouse.move(900, 10)
+    page.wait_for_timeout(300)
+    page.screenshot(path=OUT / "e2e-spheres.png")
+    settings = page.get_by_role("button", name="Settings", exact=True)
+    map_changes(page, lambda: click(page, settings))
+    page.wait_for_timeout(500)
+    panel_x = page.evaluate(SLOT)[2]
+    page.screenshot(path=OUT / "e2e-settings.png")
+    # The sliders have no mirror node; the style buttons under them do.
+    style = page.get_by_role("button", name="Sphere", exact=True).bounding_box()
+    y = style["y"] - SIZE_SLIDER_ABOVE_STYLE
+
+    def drag_size():
+        page.mouse.move(panel_x + 80, y)
+        page.mouse.down()
+        page.mouse.move(panel_x + 200, y, steps=6)
+
+    try:
+        map_changes(page, drag_size)
+    except Exception:
+        check(False, "dragging the size slider did not change the map")
+    page.mouse.up()
+    page.wait_for_timeout(300)
+    page.screenshot(path=OUT / "e2e-settings.png")
+
+    before = page.evaluate(PIXELS)
+    page.mouse.move(panel_x + 80, 600)
+    page.mouse.down()
+    page.mouse.move(panel_x + 200, 640, steps=6)
+    page.mouse.up()
+    page.mouse.wheel(0, 120)
+    page.wait_for_timeout(700)
+    check(page.evaluate(PIXELS) == before, "a drag or wheel on the settings panel moved the map")
+    click(page, page.get_by_role("button", name="Reset to defaults"))
+    page.wait_for_timeout(300)
+    map_changes(page, lambda: click(page, settings))
+    page.wait_for_timeout(500)
+
+
 def check_shape(page, check):
     """The frame must keep the slot's aspect ratio, or the map is stretched."""
     slot, frame = page.evaluate(SLOT), page.evaluate(MAP)
@@ -164,6 +206,7 @@ def main():
         check(page.evaluate("() => window.__nxCommand({Home: {}})"), "Home refused")
         page.wait_for_timeout(2000)
         report["pan"] = check_pan(page, check)
+        check_settings(page, check)
 
         # The HUD draws over the bottom left of the map, so a map canvas on top would hide it.
         corner = {"x": 0, "y": 720 - 140, "width": 260, "height": 140}
