@@ -12,6 +12,8 @@ MAX_INT = 2**53 - 1
 MAX_DEPTH = 64
 # Any minor of major 1; "1.01" and "10" are not it.
 _SCHEMA_MAJOR_1 = re.compile(r"nx\.descriptor/1(\.(0|[1-9][0-9]*))?")
+# base_model and variant become directory names (descriptors/<base_model>/<variant>.json).
+_PATH_COMPONENT = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _TYPE_NAMES = {str: "string", int: "integer", list: "array", dict: "object"}
 
 
@@ -115,6 +117,9 @@ def validate(d: dict) -> None:
 
 def _validate_identity(identity: dict) -> None:
     _members(identity, "identity", {"repo": str, "revision": str, "base_model": str, "variant": str})
+    for name in ("base_model", "variant"):
+        if not _PATH_COMPONENT.fullmatch(identity[name]):
+            raise ValueError(f"identity.{name}: expected {_PATH_COMPONENT.pattern}")
     if not _is_lower_hex(identity["revision"], 40):
         raise ValueError("identity.revision: expected a 40-hex commit")
 
@@ -153,7 +158,7 @@ def _validate_addressing(addressing: dict, layers: int) -> None:
 
 
 def compare(a: dict, b: dict) -> dict:
-    if (a["identity"]["repo"], a["identity"]["base_model"]) != (b["identity"]["repo"], b["identity"]["base_model"]):
+    if a["identity"]["base_model"] != b["identity"]["base_model"]:
         return {"result": "blocked", "fields": ["identity"]}
     blocked = []
     if a["topology"] != b["topology"]:
@@ -163,6 +168,8 @@ def compare(a: dict, b: dict) -> dict:
     if blocked:
         return {"result": "blocked", "fields": blocked}
     marked = []
+    if a["identity"]["repo"] != b["identity"]["repo"]:
+        marked.append("repo")
     if a["identity"]["revision"] != b["identity"]["revision"]:
         marked.append("revision")
     if a["precision"] != b["precision"]:

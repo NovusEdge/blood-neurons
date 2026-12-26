@@ -74,8 +74,8 @@ All members listed are required, except `meta.hash` in an input file.
 | `schema` | string | `"nx.descriptor/1"` or a minor of it, `"nx.descriptor/1.<minor>"` (section 7) |
 | `identity.repo` | string | Model repository id, for example `Qwen/Qwen3.5-4B` |
 | `identity.revision` | string | Repository commit, 40 lowercase hex characters |
-| `identity.base_model` | string | Key of the base model. Layout is keyed to it |
-| `identity.variant` | string | Variant id |
+| `identity.base_model` | string | Key of the base model. Layout is keyed to it. A path component: `[a-z0-9][a-z0-9._-]{0,63}` |
+| `identity.variant` | string | Variant id. A path component, same pattern |
 | `precision.dtype` | string | `bf16`, `f16`, `f32`, or the name of a quantization format: the weights the engine multiplies with |
 | `tokenizer.hash` | string | SHA-256 of the bytes of `tokenizer.json` at the revision, 64 lowercase hex characters |
 | `tokenizer.vocab_size` | integer | The model's vocabulary size (`vocab_size` in its config), which can exceed the number of tokens in `tokenizer.json` |
@@ -108,6 +108,7 @@ For any JSON value, `validate` either accepts it or raises one error, a `ValueEr
 - a missing or wrongly typed member from the table above, `meta.hash` excepted; `true` and `false` are not integers;
 - a member that is not in the table, in any object except `meta`;
 - a `revision`, `tokenizer.hash` or present `meta.hash` that is not lowercase hex of the stated length;
+- a `base_model` or `variant` that does not match its pattern (section 3);
 - a `layer_specs` length other than `layers`;
 - ranges that are not contiguous from 0, have a count below 1, a layer out of range, or are out of (layer, group) order;
 - a `neuron_count` that differs from the sum of the counts, or is 2^32 or more;
@@ -147,12 +148,12 @@ Every other member is hashed, including `identity.variant`, `sites` and `meta.li
 
 | Difference | result | fields | Effect on live features |
 |---|---|---|---|
-| `identity.repo` or `identity.base_model` | `blocked` | `["identity"]` | Blocked against that pack |
+| `identity.base_model` | `blocked` | `["identity"]` | Blocked against that pack |
 | `topology` and/or `addressing` | `blocked` | those that differ, in the order `topology`, `addressing` | Blocked against that pack |
-| `identity.revision`, `precision`, `tokenizer` | `marked` | any of `dtype`, `revision`, `tokenizer`, sorted alphabetically | Live overlays are visibly marked as from a different revision or precision |
+| `identity.repo`, `identity.revision`, `precision`, `tokenizer` | `marked` | any of `dtype`, `repo`, `revision`, `tokenizer`, sorted alphabetically | Live overlays are visibly marked as from a different repository, revision or precision |
 | none of the above | `exact` | `[]` | No restriction from the comparison |
 
-A precision difference is reported as `dtype`. `topology`, `addressing`, `precision` and `tokenizer` are compared as whole JSON values, with array order significant.
+A precision difference is reported as `dtype`. A quantized variant is usually published under its own repository id, so `repo` only marks: topology and addressing are what make neuron ids comparable. `topology`, `addressing`, `precision` and `tokenizer` are compared as whole JSON values, with array order significant.
 
 `identity.variant`, `sites` and `meta` are not compared. Sites are checked separately at `hello`: the app greys out what the engine does not offer. `compare` assumes both inputs have passed `validate`.
 

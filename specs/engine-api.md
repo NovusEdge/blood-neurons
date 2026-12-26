@@ -254,8 +254,8 @@ The client compares `hello`'s `descriptor` with the pack's descriptor by the com
 | Comparison | Effect |
 |---|---|
 | exact | No mark. |
-| marked (`revision`, `dtype`, `tokenizer`) | Live results are visibly marked as from a different revision or precision. |
-| blocked (topology, addressing, repo, base model) | Live features are blocked against that pack. |
+| marked (`repo`, `revision`, `dtype`, `tokenizer`) | Live results are visibly marked as from a different repository, revision or precision. |
+| blocked (topology, addressing, base model) | Live features are blocked against that pack. |
 
 ## 9. Recordings
 
@@ -272,7 +272,7 @@ A recorder that wants byte-stable files writes the keys of every map in sorted o
 
 ### Recorded engine
 
-On a request, the recorded engine finds the next unconsumed recorded request equal to it after removing `id` from both, answers with that request's recorded responses, `id` rewritten to the live request's `id`, and marks it consumed. With no match it answers `{"ok": false, "error": {"code": "not_recorded", ...}}` in the normal envelope.
+On a request, the recorded engine finds the next unconsumed recorded request equal to it after removing `id` from both, answers with that request's recorded responses, `id` rewritten to the live request's `id`, and marks it consumed. Consumption is per connection, so a client that reconnects replays from the start. With no match it answers `{"ok": false, "error": {"code": "not_recorded", ...}}` in the normal envelope.
 
 Equality: maps have the same key set, in any order, with equal values; arrays are equal element by element; integers compare by value whatever their wire width; floats compare by value after widening to float64; a float never equals an integer; an absent key never equals a `nil` one.
 
