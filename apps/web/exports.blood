@@ -1,5 +1,5 @@
 /// Wasm exports for the browser host: the surface exports copied from `tools/ui-preview/frame.blood`
-/// (v0.0.23) plus the `nx_*` bridge and map-frame exports.
+/// (v0.0.24) plus the `nx_*` bridge and map-frame exports.
 ///
 /// Bridge wire: the app queues fetches in an outbox that JS drains with `nx_take_requests` as records
 /// `[u32 id][u8 kind][u8 0][u16 0][u32 url_len][url][u64 offset][u64 length]`, little-endian, each

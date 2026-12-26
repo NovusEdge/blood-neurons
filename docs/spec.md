@@ -123,7 +123,7 @@ The image is displayed at window size, so a 1080p window shows the 720p render u
 
 ## 5. Native and wasm builds
 
-**Native (primary):** Linux x86-64, built on Daytona with Clang 19+ and wgpu-native v29 through the `BLOOD_CC` wrapper from pkg/ui's README. `libwgpu_native.so` ships beside the binary with an `$ORIGIN/lib` rpath. The binary is copied to the laptop and run there against the full pack.
+**Native (primary):** Linux x86-64, built on Daytona with Clang 19+ and wgpu-native v29 in system directories; the laptop uses its system wgpu-native. The binary is copied to the laptop and run there against the full pack.
 
 **Wasm (stretch for the video, wanted for the post):** `wasm32-unknown`, built on Daytona with `wasm-ld`.
 - Data: ui.web loads modules with zero imports, so our ~40-line `web/glue.js` fetches the web pack parts, copies them into wasm memory through the exported `blood_alloc`, and calls an exported `load_pack(ptr, len)`. The pack reader takes `[u8]` in both builds; natively the bytes come from `std.sys.Fs`.
@@ -192,7 +192,7 @@ All `blood test` runs happen on Daytona; the laptop does only quick runs of the 
 
 | Spike | Where | Pass | If it fails |
 |---|---|---|---|
-| **S1 Headless ui on lavapipe.** Install Blood 0.0.23, Clang 19+, wgpu-native v29 and mesa lavapipe; build `ui.smoke`; run `./smoke --headless-render out.png --frames 2`; then a 30-line probe that uploads a 1280 × 720 image with `replace_image`, presents offscreen and reads one pixel back with `read_pixels`. | Daytona | Non-blank PNG of the expected size; the probe pixel matches what was uploaded; under 2 s per 720p frame. | No headless composited frames: goldens stay CPU-only, and the video is the laptop on-screen take only. |
+| **S1 Headless ui on lavapipe.** Install Blood 0.0.24, Clang 19+, wgpu-native v29 and mesa lavapipe; build `ui.smoke`; run `./smoke --headless-render out.png --frames 2`; then a 30-line probe that uploads a 1280 × 720 image with `replace_image`, presents offscreen and reads one pixel back with `read_pixels`. | Daytona | Non-blank PNG of the expected size; the probe pixel matches what was uploaded; under 2 s per 720p frame. | No headless composited frames: goldens stay CPU-only, and the video is the laptop on-screen take only. |
 | **S2 npz and parquet reading.** A Blood test loads `layout_writes.npz` (stored) and `connections.npz` (deflated, ZIP64 extras) through pkg/zip and the npy parser, and compares array sums to numpy. Then `parquet.read_metadata_slice` and `stats_column_slice` on `supported/L13.parquet` (`layer` min = max = 13, 28 rows). | Daytona | Arrays bit-exact to numpy; all v1 npz inputs load in under 3 s; parquet metadata and stats read. List columns are expected to be unsupported, which confirms the Python extractor. | npz fails: the extractor also flattens the upstream npz to raw arrays (Python then owns all input conversion). Parquet metadata fails: no change, the extractor already covers it. |
 | **S3 Splat 300k points at target fps.** A minimal project, bin, splat and tonemap over the real layout positions, 600 frames of an orbit, 1280 × 720, then the same with `replace_image` in a window. | Daytona (CPU), laptop (CPU + upload) | Laptop p95 ≤ 16.6 ms for the whole frame including upload. | 16.6-33 ms: record on screen at 30 fps or use the headless take. Over 33 ms: render 960 × 540 and upscale; then level of detail (full density only on layers near the camera). |
 
@@ -220,7 +220,7 @@ S3's window half needs wgpu-native v29 on the laptop (open question 2).
 | A Daytona-built binary doesn't run on Arch (library sonames) | Build on the laptop; one app build is light compared with the test suite. |
 | Splat or upload too slow | The S3 ladder: 30 fps, then 960 × 540, then level of detail; redraw only while something moves. |
 | lavapipe can't run ui headless | On-screen take only; CPU goldens. |
-| A pre-alpha compiler or ui bug blocks a feature | Pin 0.0.23, work around it, and file a minimal upstream issue (Blood takes issues, not pull requests). |
+| A pre-alpha compiler or ui bug blocks a feature | Pin 0.0.24, work around it, and file a minimal upstream issue (Blood takes issues, not pull requests). |
 | The supported light-up looks flat (bands too thin at 41,963 of 589,824 poles) | Light by neuron, not pole, and raise point size for lit points; or frame the camera on L0-L3 and L18-L23. |
 | Hover tokens are noisy or unreadable on screen | Script the hover only onto the README's illustrative entries; show 5 tokens, not 12. |
 | Web data over budget | Drop web connections to top-4, then drop connections from the web build entirely. |

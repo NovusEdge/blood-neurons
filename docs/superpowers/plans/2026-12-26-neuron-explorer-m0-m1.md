@@ -6,7 +6,7 @@
 
 **Architecture:** A Blood workspace with pure libraries (`nx.formats`, `nx.pack`, `nx.render`, `nx.engine`, `nx.app`) and three programs (`apps/native`, `apps/web`, `apps/packer`). The app core is a pure state machine: every action is a typed `Command`, all I/O leaves it as `Request` values and comes back as `Reply` values. The native host executes requests through a Blood service layer; the web host hands them to one generic JS bridge, because `ui.web` wasm has zero imports. The map is a deterministic CPU splat, shown with `Window.replace_image` natively and through our own canvas, placed at a `View.surface` slot, on web. Python (uv) runs only in sandboxes: the catalog importer, the spec reference code and the non-Blood pack validator.
 
-**Tech stack:** Blood 0.0.23 (`pkg/ui`, `ui.app`, `ui.web`, `pkg/arrow`, `pkg/msgpack`, `pkg/verify`, `std.crypto`, `std.json`, `std.compress.zstd`), wgpu-native v29 and mesa lavapipe in the sandbox, plain JS for the bridge (tested with bun), Python 3.12+ with pyarrow, numpy, msgpack, safetensors and zstandard, Daytona sandboxes for every build and test.
+**Tech stack:** Blood 0.0.24 (`pkg/ui`, `ui.app`, `ui.web`, `pkg/arrow`, `pkg/msgpack`, `pkg/verify`, `std.crypto`, `std.json`, `std.compress.zstd`), wgpu-native v29 and mesa lavapipe in the sandbox, plain JS for the bridge (tested with bun), Python 3.12+ with pyarrow, numpy, msgpack, safetensors and zstandard, Daytona sandboxes for every build and test.
 
 **Spec:** `docs/superpowers/specs/2026-12-26-neuron-explorer-design.md` (binding record: `docs/brainstorm-decisions.md`; Blood facts and fixes: `docs/review-fable-section1.md`, `docs/review-fable-weight-mapper.md`). Executors read the spec with this plan.
 
@@ -14,8 +14,8 @@
 
 Every task's requirements include these lines.
 
-- Blood is pinned to **0.0.23** with `toolchain: "0.0.23"` in `workspace.blood`. Blood's own packages are `source: .Blood` deps, locked to the `v0.0.23` tag. Upgrading is a separate task with its own review.
-- APIs come from the Blood tree at `v0.0.23` (`gh api repos/anomalyco/blood/contents/<path>?ref=v0.0.23`), `blood guide <topic>`, `blood map --sig '<pattern>'` and `blood show --docs <sym>`. Never from memory. Where this plan names a Blood function, it was read from that tree on 2026-12-26; if `blood check` disagrees, the tree wins and the task notes the difference in its result file.
+- Blood is pinned to **0.0.24** with `toolchain: "0.0.24"` in `workspace.blood`. Blood's own packages are `source: .Blood` deps, locked to the `v0.0.24` tag. Upgrading is a separate task with its own review.
+- APIs come from the Blood tree at `v0.0.24` (`gh api repos/anomalyco/blood/contents/<path>?ref=v0.0.24`), `blood guide <topic>`, `blood map --sig '<pattern>'` and `blood show --docs <sym>`. Never from memory. Where this plan names a Blood function, it was read from that tree on 2026-12-26; if `blood check` disagrees, the tree wins and the task notes the difference in its result file.
 - The UI is all Blood: `pkg/ui` natively, `ui.web` in the browser. No React, no HTML UI. JS exists only as the host bridge (`web/bridge.js`, `web/main.js`, `web/map_canvas.js`, `web/vendor/ui-web/`) and holds no UI and no app logic: no cache policy, no search, no layout.
 - Nothing builds, tests or downloads data on the owner's laptop (Iris Xe, OOMs). All `blood`, `uv`, `bun` and data work runs in a Daytona sandbox (4 vCPU / 8 GB, key in `~/.secrets/daytona.env`) or E2B. The laptop only runs a finished native binary and a browser tab.
 - Python: uv only (`uv add`, `uv run`, `pyproject.toml` + `uv.lock`), Python 3.12+, and only inside sandboxes.
@@ -78,7 +78,7 @@ Inputs and conditions the spec implies but no feature test would hit by accident
 ## File structure
 
 ```
-workspace.blood                 Workspace members ["pkg/*", "apps/*"], toolchain "0.0.23"
+workspace.blood                 Workspace members ["pkg/*", "apps/*"], toolchain "0.0.24"
 .gitignore                      worktrees/ data/ out/ .blood/ target/ tools/py/.venv/ node_modules/
 sandbox/Dockerfile              toolchain image for Daytona (Blood, clang 19, wgpu-native v29, lavapipe, uv, bun, caddy, ffmpeg)
 scripts/sandbox/up.sh           create the dev sandbox from the Dockerfile, mount volume nx-data at /data
@@ -141,7 +141,7 @@ Exit (spec section 11): a `ui.web` page draws a point canvas and fetches a byte 
 
 `workspace.blood`:
 ```blood
-Workspace { members: ["pkg/*", "apps/*"], toolchain: "0.0.23" }
+Workspace { members: ["pkg/*", "apps/*"], toolchain: "0.0.24" }
 ```
 
 `pkg/formats/package.blood`:
@@ -206,8 +206,8 @@ RUN --mount=type=cache,target=/var/cache/apt \
       libwayland-dev libxcb1-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
       ffmpeg caddy python3 \
     && ln -sf /usr/bin/clang-19 /usr/local/bin/clang && ln -sf /usr/bin/wasm-ld-19 /usr/local/bin/wasm-ld
-# Blood 0.0.23, verified against the release SHA256SUMS.txt (manual archive install from skills/blood/SKILL.md).
-ARG BLOOD_VER=0.0.23
+# Blood 0.0.24, verified against the release SHA256SUMS.txt (manual archive install from skills/blood/SKILL.md).
+ARG BLOOD_VER=0.0.24
 RUN set -eu; base=https://github.com/anomalyco/blood/releases/download/v$BLOOD_VER; \
     a=blood-$BLOOD_VER-linux-x86_64.tar.gz; cd /tmp; \
     curl -fsSL "$base/$a" -o "$a"; curl -fsSL "$base/SHA256SUMS.txt" -o S; \
@@ -227,7 +227,7 @@ ENV VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
 WORKDIR /work
 ```
 
-Create `sandbox/wgpu-cc` (copied into the image), from `pkg/ui/README.md` at v0.0.23 with the prefix filled in:
+Create `sandbox/wgpu-cc` (copied into the image), from `pkg/ui/README.md` at v0.0.24 with the prefix filled in:
 ```sh
 #!/bin/sh
 prefix=/opt/wgpu-native
@@ -285,7 +285,7 @@ daytona delete "${NX_SANDBOX:-nx-dev}"
 ```sh
 #!/bin/sh
 set -eu
-blood --version | grep -q '0.0.23'
+blood --version | grep -q '0.0.24'
 blood check
 blood lint
 blood test
@@ -325,7 +325,7 @@ def test_package_imports():
 - [ ] **Step 5: Bring up the sandbox and see the Blood smoke test fail**
 
 Run (laptop): `scripts/sandbox/up.sh && scripts/sandbox/sync.sh && scripts/sandbox/run.sh 'blood --version && blood test pkg/formats'`
-Expected: `blood --version` prints 0.0.23; the test fails because `LIB_VERSION` is not defined.
+Expected: `blood --version` prints 0.0.24; the test fails because `LIB_VERSION` is not defined.
 
 - [ ] **Step 6: Make it pass**
 
@@ -344,10 +344,10 @@ Expected: exit 0. Copy the generated `tools/py/uv.lock` back to the repo (`scrip
 
 ```bash
 git add workspace.blood .gitignore pkg/formats apps/packer sandbox scripts tools/py docs/results/.gitkeep
-git commit -s -m "build: workspace pinned to Blood 0.0.23, Daytona sandbox scripts, uv tools project"
+git commit -s -m "build: workspace pinned to Blood 0.0.24, Daytona sandbox scripts, uv tools project"
 ```
 
-**Done check:** `scripts/sandbox/run.sh 'sh scripts/check.sh'` exits 0 on a fresh sandbox created by `up.sh`, and `blood --version` in it prints 0.0.23. The result file records the wgpu-native asset and SHA-256, the uv and bun versions, and how long `up.sh` took.
+**Done check:** `scripts/sandbox/run.sh 'sh scripts/check.sh'` exits 0 on a fresh sandbox created by `up.sh`, and `blood --version` in it prints 0.0.24. The result file records the wgpu-native asset and SHA-256, the uv and bun versions, and how long `up.sh` took.
 
 ---
 
@@ -1207,7 +1207,7 @@ git commit -s -m "spec: app pack format at byte level, reference writer, validat
 ### Task T6: `ui.web` spike: map canvas and JS bridge
 
 **Files:**
-- Create: `web/vendor/ui-web/{abi.js,trap.js,host.js,window.js,render.js,editor.js}` (copied from `pkg/ui/web/js/` at v0.0.23), `web/vendor/ui-web/UPSTREAM` (tag and SHA-256 of each original), `web/vendor/ui-web.patch`
+- Create: `web/vendor/ui-web/{abi.js,trap.js,host.js,window.js,render.js,editor.js}` (copied from `pkg/ui/web/js/` at v0.0.24), `web/vendor/ui-web/UPSTREAM` (tag and SHA-256 of each original), `web/vendor/ui-web.patch`
 - Create: `web/index.html`, `web/main.js`, `web/bridge.js`, `web/map_canvas.js`, `web/bridge_test.js`
 - Create: `apps/web/package.blood`, `apps/web/exports.blood`, `apps/web/spike.blood`, `apps/web/spike_render.blood`, `apps/web/spike_tests.blood`
 - Create: `scripts/web-build.sh`, `scripts/web-serve.sh`, `tools/py/nx_tools/web_smoke.py`
@@ -1221,9 +1221,9 @@ git commit -s -m "spec: app pack format at byte level, reference writer, validat
   - wasm exports (in addition to the surface exports copied from `tools/ui-preview/frame.blood`): `nx_requests_len(handle: u64) -> u32`, `nx_take_requests(handle: u64, mut out: [u8]) -> u32`, `nx_reply(handle: u64, id: u32, status: u32, data: [u8]) -> bool`, `nx_render(handle: u64, w: u32, h: u32) -> u32` (1 if a new frame exists), `nx_frame_copy(handle: u64, mut out: [u8]) -> u32` (bytes copied, RGBA8 straight alpha, row-major).
   - JS: `class Bridge { constructor(fetchImpl = fetch); async run(requests) -> replies }`, `parseRequests(u8: Uint8Array) -> Array<{id, kind, url, offset, length}>`, `class MapCanvas { place(rect, dpr); blit(rgba, w, h) }`.
 
-- [ ] **Step 1: Vendor `ui.web` JS at v0.0.23 and apply the minimal patch**
+- [ ] **Step 1: Vendor `ui.web` JS at v0.0.24 and apply the minimal patch**
 
-Copy the six files from `gh api repos/anomalyco/blood/contents/pkg/ui/web/js/<f>?ref=v0.0.23 -H "Accept: application/vnd.github.raw"` into `web/vendor/ui-web/`, write `UPSTREAM` with the tag and `sha256sum` of each original, then change only:
+Copy the six files from `gh api repos/anomalyco/blood/contents/pkg/ui/web/js/<f>?ref=v0.0.24 -H "Accept: application/vnd.github.raw"` into `web/vendor/ui-web/`, write `UPSTREAM` with the tag and `sha256sum` of each original, then change only:
 - `window.js`: signature `export async function openWindow(bytes, width, height, reduced, hooks = {})`; after `const handle = guard(() => e.open_surface(width, height, reduced ? 1 : 0))` and its null check, add `hooks.onOpen?.(e, handle)`.
 - `host.js` `start(opts)`: pass `{ onOpen: opts?.onOpen }` as the fifth argument to `openWindow`; in `send()`, right after `paint(frame)`, add `opts?.onFrame?.(frame)`.
 Save `diff -u` of the originals against the patched files as `web/vendor/ui-web.patch`. Draft the upstream issue text (two hooks so an app can reach its own exports and portal placements) in the spike report for the owner to file; Blood takes issues, not pull requests.
@@ -1340,7 +1340,7 @@ Package {
 }
 ```
 
-`apps/web/exports.blood`: copy `tools/ui-preview/frame.blood` from v0.0.23 (namespace `nx.web`, `State { model: Model, surface: ui.web.Surface<Msg> }` and every `read_surface_*` export unchanged), then add the five `nx_*` exports. Each follows the `try_box_take` / `defer box_put` pattern of `step_surface`:
+`apps/web/exports.blood`: copy `tools/ui-preview/frame.blood` from v0.0.24 (namespace `nx.web`, `State { model: Model, surface: ui.web.Surface<Msg> }` and every `read_surface_*` export unchanged), then add the five `nx_*` exports. Each follows the `try_box_take` / `defer box_put` pattern of `step_surface`:
 ```blood
 @export("nx_requests_len")
 pub fn nx_requests_len(handle: u64) -> u32 {
@@ -1368,7 +1368,7 @@ pub fn nx_reply(handle: u64, id: u32, status: u32, data: [u8]) -> bool {
     true
 }
 ```
-`encoded_len` and `encode_requests` write the record layout from Interfaces with `std.bytes.Bytes.push_u32_le` and friends, then copy into `out`. If `data.to_vec()` is not the name for copying a slice into a `Vec<u8>` in 0.0.23, find the right call with `blood map --sig 'std.vec.*'` and use it.
+`encoded_len` and `encode_requests` write the record layout from Interfaces with `std.bytes.Bytes.push_u32_le` and friends, then copy into `out`. If `data.to_vec()` is not the name for copying a slice into a `Vec<u8>` in 0.0.24, find the right call with `blood map --sig 'std.vec.*'` and use it.
 
 `apps/web/spike.blood`: `Model { status: str = "idle", outbox: Vec<SpikeRequest> = [], inbox: Vec<SpikeReply> = [], frame: SpikeFrame = SpikeFrame {}, next_id: u32 = 1u32 }`, `Msg { Fetch, Pump }`. `draw` shows a column with the status text, a button "Fetch bytes 100-199" sending `.Fetch`, and `v.surface("map", 1u32, .Fill, .Fixed { pt: 360.0 })`. `on(.Fetch)` pushes `SpikeRequest { id, url: "testdata/range.bin", offset: 100, length: 100 }` and `cmds.after(std.time.millis(16), .Pump)`; `on(.Pump)` drains `inbox`: for each reply, `status = "sha256 ${hex(std.crypto.sha256(data))}"`; if nothing arrived and a request is pending, schedule another `.Pump`.
 
@@ -1441,7 +1441,7 @@ git commit -s -m "spike: ui.web map canvas at a View.surface slot and a generic 
 
 - [ ] **Step 1: Check the toolchain renders headless at all**
 
-Run: `scripts/sandbox/run.sh 'cd /tmp && git clone --depth 1 --branch v0.0.23 https://github.com/anomalyco/blood.git b && cd b && BLOOD_CC=wgpu-cc blood build ui.smoke.main -o smoke && ./smoke --headless-render /work/smoke.png --frames 2 && ls -l /work/smoke.png'`
+Run: `scripts/sandbox/run.sh 'cd /tmp && git clone --depth 1 --branch v0.0.24 https://github.com/anomalyco/blood.git b && cd b && BLOOD_CC=wgpu-cc blood build ui.smoke.main -o smoke && ./smoke --headless-render /work/smoke.png --frames 2 && ls -l /work/smoke.png'`
 (The clone is inside the sandbox; the laptop rule against `/tmp` concerns the laptop's RAM-backed `/tmp`.) Expected: a non-empty PNG. If it fails, record the error; composited goldens and the headless video path then fall back to CPU-only frames (the map image itself is CPU-rendered, so golden tests still cover it).
 
 - [ ] **Step 2: Write the failing test for the buffer generator**
@@ -1478,9 +1478,9 @@ Expected: FAIL, `fill_test_frame` undefined.
 
 - [ ] **Step 3: Write the spike program**
 
-`apps/native/spike.blood`: `fill_test_frame(mut px: [u8], w: u64, h: u64, frame: u64)` writes a moving gradient plus 20,000 LCG points, alpha 255. `spike_main` parses `--frames N` (default 600), `--size WxH` (default 1280x720), `--headless-out PATH`. It opens `ui.app.Runner.open<ui.app.Main, Msg>()` (or `open_headless` with `--headless-out`), and each turn: `r.next(mut state, shell, draw, update)` where `shell` declares `sh.window(ui.app.MAIN, "nx spike", w, h)` and `draw` places `v.image("map", ui.Size { w, h }, state.image)` filling the window and attaches `v.on_input` and `v.on_drag` that record pointer events into the state; then it fills the buffer, times `r.with_window(ui.app.MAIN) { mut sh => state.image = sh.replace_image(state.image, buf, w, h) }` with `std.perf.now_ns()`, calls `r.invalidate(ui.app.MAIN)`, and stops after N frames. It prints p50 and p95 upload times, the frame count, and the pointer events seen. With `--headless-out`, after the last frame it calls `read_pixels` into a `w*h*4` buffer and writes it raw to PATH. Check every `ui.app` and `ui.Window` name against `pkg/ui/app/runner.blood` and `pkg/ui/window/shell.blood` at v0.0.23 (`Runner.next`, `Runner.with_window`, `Runner.invalidate`, `Window.replace_image`, `Window.read_pixels` were read there on 2026-12-26).
+`apps/native/spike.blood`: `fill_test_frame(mut px: [u8], w: u64, h: u64, frame: u64)` writes a moving gradient plus 20,000 LCG points, alpha 255. `spike_main` parses `--frames N` (default 600), `--size WxH` (default 1280x720), `--headless-out PATH`. It opens `ui.app.Runner.open<ui.app.Main, Msg>()` (or `open_headless` with `--headless-out`), and each turn: `r.next(mut state, shell, draw, update)` where `shell` declares `sh.window(ui.app.MAIN, "nx spike", w, h)` and `draw` places `v.image("map", ui.Size { w, h }, state.image)` filling the window and attaches `v.on_input` and `v.on_drag` that record pointer events into the state; then it fills the buffer, times `r.with_window(ui.app.MAIN) { mut sh => state.image = sh.replace_image(state.image, buf, w, h) }` with `std.perf.now_ns()`, calls `r.invalidate(ui.app.MAIN)`, and stops after N frames. It prints p50 and p95 upload times, the frame count, and the pointer events seen. With `--headless-out`, after the last frame it calls `read_pixels` into a `w*h*4` buffer and writes it raw to PATH. Check every `ui.app` and `ui.Window` name against `pkg/ui/app/runner.blood` and `pkg/ui/window/shell.blood` at v0.0.24 (`Runner.next`, `Runner.with_window`, `Runner.invalidate`, `Window.replace_image`, `Window.read_pixels` were read there on 2026-12-26).
 
-`scripts/native-build.sh`: `BLOOD_CC=wgpu-cc blood build "$1" -o "$2"` followed by `mkdir -p "$(dirname "$2")/lib" && cp /opt/wgpu-native/lib/libwgpu_native.so "$(dirname "$2")/lib/"`. The binary needs the library next to it on the laptop; Linux `$ORIGIN` rpath is refused by Blood's `ld_flags`, so the laptop run uses `LD_LIBRARY_PATH=./lib`.
+`scripts/native-build.sh`: `blood build "$1" --release -o "$2"`; the image puts wgpu-native in system directories. The laptop has wgpu-native installed system-wide.
 
 - [ ] **Step 4: Run in the sandbox under lavapipe**
 
@@ -1489,7 +1489,7 @@ Expected: tests pass; both runs print upload p50 and p95; the raw files have `w*
 
 - [ ] **Step 5: Prepare the laptop run for the owner**
 
-Package `out/native/nx-spike` and `lib/` as `out/native/nx-spike.tgz`, copy it to the laptop (base64 through `run.sh`, or the Daytona preview URL and `curl`), into `/home/novusedge/Projects/blood-neurons/out/native/`. The owner runs `LD_LIBRARY_PATH=./lib ./nx-spike --frames 600 --size 1280x720` and drags and scrolls over the window. Do not run it yourself unless the owner says so (laptop rule); put the exact command in the result file.
+Copy `out/native/nx-spike` to the laptop (base64 through `run.sh`, or the Daytona preview URL and `curl`), into `/home/novusedge/Projects/blood-neurons/out/native/`. The laptop needs the AUR `wgpu-native` 29.0.1.1. The owner runs `./nx-spike --frames 600 --size 1280x720` and drags and scrolls over the window. Do not run it yourself unless the owner says so (laptop rule); put the exact command in the result file.
 
 - [ ] **Step 6: Write `docs/spikes/native-image.md`**
 
@@ -1587,7 +1587,7 @@ test "sha256 of abc" {
     assert sha256_hex(std.bytes.of_str("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 }
 ```
-If `std.f32.to_bits` / `std.f32.from_bits` have other names in 0.0.23, find them with `blood map --sig 'std.*bits*'` and use those.
+If `std.f32.to_bits` / `std.f32.from_bits` have other names in 0.0.24, find them with `blood map --sig 'std.*bits*'` and use those.
 
 `pkg/formats/cjson_tests.blood`:
 ```blood
@@ -2006,7 +2006,7 @@ git commit -s -m "feat(pack): chunk codec, manifest, writer, verified reader, ty
   pub fn pick(f: Frame, pts: Points, x: f32, y: f32, radius_px: f32) -> Option<u32>       // index into pts, nearest within radius, nearer depth wins ties
   pub fn frame_sha256(f: Frame) -> str
   pub fn Camera.orbit(c: Camera, dyaw: f32, dpitch: f32) -> Camera      // pitch clamped to (-89, 89) degrees
-  pub fn Camera.zoom(c: Camera, factor: f32) -> Camera                   // distance clamped to [0.5, 500]
+  pub fn Camera.zoom(c: Camera, factor: f32) -> Camera                   // distance * factor, clamped to [0.5, 500]
   pub fn Camera.lerp(a: Camera, b: Camera, t: f32) -> Camera
   ```
 
@@ -2134,7 +2134,7 @@ Expected: FAIL.
 
 Write the five stages as described above. Kernel tables: for radius r in {1, 2, 3} pixels and sub-pixel offset (ox, oy) in quarters, weights `round(255 * exp(-((dx - ox)^2 + (dy - oy)^2) / (2 * (r / 2)^2)))` over `(2r + 1)^2` taps, computed once in `Frame.new`. The constants `k` and `S` in the tonemap are chosen so a single size-1 point at full colour lands near 200 and dense regions saturate gently; record the values. `tonemap_monotonic` (a `pub fn` for the test) checks the lookup table never decreases.
 
-Rendering stays single-threaded in A4. E1 measures it against the frame budget and, if native p95 is over budget, parallelises bands with `std.tasks.par_for_chunks_mut` (signature at v0.0.23: `par_for_chunks_mut<T: std.Portable>(mut items: [T], chunk_len: u64, f: |u64, mut [T]| -> () from {}) needs { Tasks }`); the band structure exists now so that change touches only the splat loop.
+Rendering stays single-threaded in A4. E1 measures it against the frame budget and, if native p95 is over budget, parallelises bands with `std.tasks.par_for_chunks_mut` (signature at v0.0.24: `par_for_chunks_mut<T: std.Portable>(mut items: [T], chunk_len: u64, f: |u64, mut [T]| -> () from {}) needs { Tasks }`); the band structure exists now so that change touches only the splat loop.
 
 - [ ] **Step 3: Pin the golden hash**
 
@@ -2189,7 +2189,7 @@ Expected: FAIL.
 
 - [ ] **Step 2: Implement**
 
-`messages.blood` encodes requests with `msgpack.Writer` (`write_map_len`, `write_str`, `write_uint64`, `write_bool`, `write_nil`; keys written in sorted order so requests are byte-stable) and decodes responses with `msgpack.decode_value` then `Value.get_view`. Tensors: check `dtype`, `shape` and `len(data)`, then read little-endian values with `nx.formats.read_u32` / `read_f32`. The descriptor inside `hello` arrives as a msgpack map; convert it to `std.json.Value` (a small recursive converter: maps to `Object`, arrays to `List`, strings, integers, booleans, nil) and call `parse_descriptor`, so one parser serves files and the wire. Read `pkg/msgpack/value.blood` at v0.0.23 for the `Value` variant names before writing the converter.
+`messages.blood` encodes requests with `msgpack.Writer` (`write_map_len`, `write_str`, `write_uint64`, `write_bool`, `write_nil`; keys written in sorted order so requests are byte-stable) and decodes responses with `msgpack.decode_value` then `Value.get_view`. Tensors: check `dtype`, `shape` and `len(data)`, then read little-endian values with `nx.formats.read_u32` / `read_f32`. The descriptor inside `hello` arrives as a msgpack map; convert it to `std.json.Value` (a small recursive converter: maps to `Object`, arrays to `List`, strings, integers, booleans, nil) and call `parse_descriptor`, so one parser serves files and the wire. Read `pkg/msgpack/value.blood` at v0.0.24 for the `Value` variant names before writing the converter.
 
 `recording.blood` parses `NXR1` records (direction byte, u32 length, bytes) with bounds checks. `recorded.blood` keeps each recorded request with a `used` flag and its responses; `request` decodes the live request, removes `id`, and finds the first unused recorded request that is equal under the rule in T3 (maps as unordered key sets, other values exactly), marks it used (a recorded request's responses are the direction 1 records after it that carry its `id`, not simply the records that follow it), and re-encodes each response with the live `id` (decode to `Value`, replace `id`, `msgpack.encode_value`).
 
@@ -2313,7 +2313,7 @@ git commit -s -m "feat(web): bridge storage primitives and strict range handling
 - Create: `apps/packer/packer_tests.blood`
 
 **Interfaces:**
-- Consumes: A2 (`parse_descriptor`, `parse_safetensors`), A3 (`PackWriter`, chunk kinds and `to_columns`), T4 dataset spec, T5 pack spec, `pkg/arrow` (`FileReader.new(src)`, `num_batches`, `read_batch(mut r, src, i) -> RecordBatch`, `RecordBatch.column_by_name(name) -> Option<view Array>`, `Array.Primitive(p)` with `p.u32_at(i)`, `p.f32_at(i)`, `p.u8_at(i)`, `p.i8_at(i)`, `Array.Binary(b)` with `b.get_str(i)`, `Array.Dictionary(..)` for `stat`: read `DictionaryArray` in `pkg/arrow/array.blood` at v0.0.23 for its accessors).
+- Consumes: A2 (`parse_descriptor`, `parse_safetensors`), A3 (`PackWriter`, chunk kinds and `to_columns`), T4 dataset spec, T5 pack spec, `pkg/arrow` (`FileReader.new(src)`, `num_batches`, `read_batch(mut r, src, i) -> RecordBatch`, `RecordBatch.column_by_name(name) -> Option<view Array>`, `Array.Primitive(p)` with `p.u32_at(i)`, `p.f32_at(i)`, `p.u8_at(i)`, `p.i8_at(i)`, `Array.Binary(b)` with `b.get_str(i)`, `Array.Dictionary(..)` for `stat`: read `DictionaryArray` in `pkg/arrow/array.blood` at v0.0.24 for its accessors).
 - Produces: `nx-packer <dataset-dir> <pack-dir> [--codec zstd|none] [--seg-limit BYTES] [--vocab-block N] [--index-block N] [--detail-neurons N]`, exit 0 with a per-tier size table on stdout, exit 1 with one line per validation failure. The last three options fix block sizes so the output can be compared with the reference packer's. Library entry for tests (with the same three block options as further parameters): `pub fn pack_dataset(src: str, out: str, zstd: bool, seg_limit: u64) -> PackReport fails { PackerError } needs { std.sys.Fs }`, `pub struct PackReport { tiers: Vec<(str, u64)>, chunks: u64, segments: u64, local_vocab: u32 }`.
 
 Build rules (normative): follow "Derivation from `nx.dataset/1`" and the column rules in `specs/pack-format.md`. Specific to this packer:
@@ -2420,6 +2420,8 @@ git commit -s -m "feat(packer): canonical dataset to three-tier pack, validated 
   pub const CHUNK_RETRIES: u8 = 1u8
   pub const DETAIL_BLOCKS_IN_MEMORY: u64 = 64u64   // LRU; keeps wasm memory bounded on long sessions
   pub const NEURON_CAP: u64 = 9000000u64           // upper end of the spec's 7-9M range until the default is decided
+  pub const CLICK_SLOP: f32 = 4.0f32               // a drag that ends within this many points of the press, on both axes, is a click
+  pub const ZOOM_PER_POINT: f32 = 0.003f32         // camera distance factor is exp(dy * this); a native wheel notch is 36 points
 
   // platform.blood
   @derive(Copy, Eq) pub enum Status { Ok, NotFound, Failed }
@@ -2633,7 +2635,7 @@ test "web target goes cache first and stores verified chunks" {
     }
 }
 ```
-If `iter().any` is not the 0.0.23 spelling, use a `for` loop with a flag. The `"pack://tiny"` prefix is replaced by the fixture root in `serve`.
+If `iter().any` is not the 0.0.24 spelling, use a `for` loop with a flag. The `"pack://tiny"` prefix is replaced by the fixture root in `serve`.
 
 `cache_tests.blood`: `admit` past the cap returns the least recently used keys until `total <= cap`; `touch` moves a key to most recent; a single entry larger than the cap is admitted alone and everything else is evicted; property test: after any sequence of `admit` and `touch` on random keys and sizes, `total` equals the sum of sizes and `total <= cap` unless one entry is larger than the cap.
 
@@ -2824,10 +2826,11 @@ git commit -s -m "data: Qwen3.5-4B canonical dataset built and validated (run lo
   `nx.view`:
   ```blood
   pub enum MapSlot { Image { id: ui.ImageId }, Surface }         // native shows a replace_image image; web reserves View.surface slot 1
-  pub enum ViewMsg { Cmd { c: nx.app.Command }, Pointer { x: f32, y: f32 }, Drag { dx: f32, dy: f32 }, Wheel { dy: f32 }, Click, PickModel { i: u32 } }
-  pub struct UiState { registry: Vec<nx.app.RegistryEntry> = [], query_draft: str = "", hud: bool = false, fps: f32 = 0.0 }
+  pub enum ViewMsg { Cmd { c: nx.app.Command }, Pointer { x: f32, y: f32 }, DragStart { x: f32, y: f32 }, Drag { x: f32, y: f32 }, Wheel { dy: f32 }, Click, PickModel { i: u32 } }
+  pub struct UiState { registry: Vec<nx.app.RegistryEntry> = [], query_draft: str = "", hud: bool = false, fps: f32 = 0.0, drag_last: Option<(f32, f32)> = .None }
   pub fn draw(s: nx.app.State, u: UiState, map: MapSlot, mut v: ui.View<ViewMsg>)
   pub fn to_commands(s: nx.app.State, u: UiState, m: ViewMsg) -> Vec<nx.app.Command>   // the only place UI input becomes commands
+  pub fn track(mut u: UiState, m: ViewMsg)   // every host calls it after to_commands; sets drag_last on DragStart and Drag
   ```
 
 Scene rules:
@@ -2837,32 +2840,31 @@ Scene rules:
 - Lines: the selected neuron's links, from the detail block when loaded (all rows, both directions, no merge with `lnk`), else from the map tier `lnk`; colour by sign (positive teal, negative rose), intensity by absolute weight.
 - `ids[i]` is the neuron of point `i`, or `u32.MAX` for LOD cells.
 
-View layout (all drawn with `ui.View` from `pkg/ui` at v0.0.23; look up container, text, button and text-field names with `blood map --sig 'ui.View.*'` and the `tools/ui-preview` sources before writing, and record them in `docs/results/C1.md`):
+View layout (all drawn with `ui.View` from `pkg/ui` at v0.0.24; look up container, text, button and text-field names with `blood map --sig 'ui.View.*'` and the `tools/ui-preview` sources before writing, and record them in `docs/results/C1.md`):
 - Top bar: model picker (registry entries, `PickModel`), search field (`query_draft`; Enter sends `Search`), lens picker (manifest `lenses`), mode toggle (Plain, Supported), engine status (none, connecting, connected exact, connected with a mismatch mark listing the fields, blocked, failed; plus "recorded" when `synthetic`).
-- Centre: `MapSlot` filling the remaining space, with `on_input` (move to `Pointer`, wheel to `Wheel`, press-release without motion to `Click`) and `on_drag` (to `Drag`), or the stack-with-transparent-rect fallback if spike T6 Q4 or T7 Q4 said so.
+- Centre: `MapSlot` filling the remaining space, with `on_input` and `on_drag` on the same node. `on_input` sends `Pointer` for a move and `Wheel` for a wheel event, and returns `.Pass` for `Down` and `Up`: a consumed `Down` captures the pointer and no drag starts, and with `on_drag` attached `on_input` never sees `Down` or `Up`. `on_drag` owns the press: `Start` sends `DragStart`, `Move` sends `Drag`, and an `End` with `|dx|` and `|dy|` (measured from the press) at or below `nx.app.CLICK_SLOP` sends `Click`.
 - Tooltip near the pointer while hovering: neuron label (`Descriptor.label`), both poles' top tokens for the current lens, each through `escape_token` and in quotes, with a "default lens" note when it falls back.
 - Right panel when a neuron is selected: label; per pole and per lens, ranked tokens with scores; stats with their names (`confidence_flag` shown as its enum string; no more digits than f32 holds); links from the detail block only, grouped by `link_dir` with the other neuron's label and weight, each a button sending `FlyToNeuron` then `Select`; a "loading" row while the detail block is pending; a "failed to load" row if it failed.
 - Search results list under the bar: up to 50 hits with label, tier and matched token; a hit sends `FlyToNeuron` and `Select`.
 - HUD (toggle): frame time, points drawn, map chunks loaded of total, cache bytes, last `log` line.
 - Error phase: a centred message with the error text and the pack URL.
-- Fonts: use the font `ui` bundles at v0.0.23 if it is not Inter, Geist or Source Serif; otherwise self-host a less common open face and record which in `docs/results/C1.md`.
+- Fonts: use the font `ui` bundles at v0.0.24 if it is not Inter, Geist or Source Serif; otherwise self-host a less common open face and record which in `docs/results/C1.md`.
 
-`to_commands` maps: `Drag` to `Orbit { dyaw: dx * 0.005, dpitch: dy * 0.005 }`; `Wheel` to `Zoom { factor: exp(dy * 0.001) }`; `Pointer` to `PointerAt`; `Click` to `Select { id: s.hover }`; `PickModel { i }` to `OpenPack` with the entry's pack URL resolved against the registry URL.
+`to_commands` maps: `Drag` to `Orbit { dyaw: dx * 0.005, dpitch: dy * 0.005 }`, where `dx` and `dy` are the step from `u.drag_last` (the `ui.DragEvent` offsets are cumulative); `Wheel` to `Zoom { factor: exp(dy * nx.app.ZOOM_PER_POINT) }`; `Pointer` to `PointerAt`; `Click` to `Select { id: s.hover }`; `PickModel { i }` to `OpenPack` with the entry's pack URL resolved against the registry URL.
 
-Input rules from the T7 laptop run (drag starts and ends arrived, no drag moves, no wheel):
-- Zoom must work without a wheel: `+` and `-` keys and two buttons in the top bar, each sending a fixed `Zoom` step. `+` and `-` typed into the search field do not zoom.
+Input rules from the owner's laptop run on Blood 0.0.24 (2026-12-26):
+- Drag works through `on_drag`.
+- Wheel events arrive with `dx` 0 and `dy` in multiples of 36, one notch being 36. The wheel is the main zoom.
+- Sign: `pkg/ui` defines `+dy` as scrolling down (the `Wheel` event's doc comment in `pkg/ui/step.blood`), and `Zoom.factor` multiplies the camera distance, so negative `dy` (wheel rolled up) zooms in. The owner's log has both signs and does not record which way the wheel turned.
+- `ZOOM_PER_POINT` is 0.003, so one notch changes the distance by about 11% and the whole `[0.5, 500]` range takes about 64 notches. At 0.001 a notch is 3.7% and the range takes about 192.
+- `+` and `-` keys and two buttons in the top bar also zoom, each sending `Zoom` with the factor of one notch (`+` zooms in). `+` and `-` typed into the search field do not zoom.
 - No held-key state: stock `pkg/ui` never emits KeyUp on Linux (upstream #3340). Each KeyDown, auto-repeat included, sends one `Orbit` or `Zoom` step. Check that a modifier does not stick after a shortcut in the search field.
-- `draw` wires drag according to Step 0.
 
 `specs/registry.md` (new): the `nx.registry` version 1 format that `parse_registry` reads. It is a public contract from M4.
 
-- [ ] **Step 0: Re-run the input spike before writing the views**
+- [x] **Step 0: Re-run the input spike before writing the views** (done 2026-12-26)
 
-Rebuild `apps/native/spike.blood` on Blood 0.0.24 (a one-off toolchain for this build; the workspace pin stays) with `on_input` also logging button down and up, and ask the owner to run it: "hold the button and move at least 200 px", with a mouse wheel and a two-finger touchpad scroll. Record the log in `docs/results/C1.md`.
-- If `on_drag` reports moves, use it.
-- If it reports none, derive `Drag` in `on_input` from button down, move and up, and do not use `on_drag` on native.
-- If down and up do not reach `on_input` either, put a transparent `v.rect` over the image to carry the handlers.
-- If the touchpad sends no wheel events, file it upstream (after the owner approves the text).
+The owner ran the command in `docs/results/U1.md`; the logs are `out/native/drag.log` and `out/native/raw.log` in the main checkout. Copy their summary lines into `docs/results/C1.md`. `on_drag` reported moves and wheel events arrived, so the rules above apply.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -2941,7 +2943,7 @@ test "hover picks the neuron under the pointer" {
 ```
 `registry_tests.blood`: `specs/fixtures/registry/one.json` (`{"format": "nx.registry", "version": 1, "models": [{"name": "Qwen3.5-4B", "variant": "bf16", "descriptor_hash": "<64 hex>", "neurons": 294912, "pack": "qwen3.5-4b/bf16/"}]}`) parses to one entry; an unknown `format`, a `version` above 1 and a missing member each fail.
 
-These tests link `ui`'s C sources, which Blood 0.0.23 compiles only with `scripts/native-cc.sh`. `scripts/check.sh` runs `BLOOD_CC=/usr/local/bin/nx-cc blood test` (the sandbox image installs that wrapper and the wgpu-native headers), so no extra gate line is needed; run single packages the same way.
+These tests link `ui`'s C sources, which compile with the image's plain clang and its wgpu-native headers, so `blood test` in `scripts/check.sh` covers them and no extra gate line is needed.
 
 `view_tests.blood` (headless, no window):
 ```blood
@@ -2950,8 +2952,18 @@ namespace nx.view
 test "drag orbits and wheel zooms" {
     let s = nx.app.State.new(.Native)
     let u = UiState {}
-    assert to_commands(s, u, .Drag { dx: 10.0, dy: 0.0 })[0] is .Orbit { .. }
-    assert to_commands(s, u, .Wheel { dy: -120.0 })[0] is .Zoom { .. }
+    track(mut u, .DragStart { x: 100.0, y: 100.0 })
+    assert to_commands(s, u, .Drag { x: 110.0, y: 100.0 })[0] is .Orbit { .. }
+    let zoom = to_commands(s, u, .Wheel { dy: -36.0 })[0]
+    assert zoom is .Zoom { factor } && factor < 1.0              // wheel up zooms in
+}
+
+test "a second drag step orbits by the step, not by the total" {
+    let s = nx.app.State.new(.Native)
+    let u = UiState {}
+    track(mut u, .DragStart { x: 100.0, y: 100.0 })
+    track(mut u, .Drag { x: 110.0, y: 100.0 })
+    assert to_commands(s, u, .Drag { x: 112.0, y: 100.0 })[0] is .Orbit { dyaw: 0.01, .. }
 }
 
 test "click selects the hovered neuron" {
@@ -2967,14 +2979,14 @@ test "draw does not trap in any phase" {
     assert tree.node_count() > 0u64
 }
 ```
-`ui.View.headless_tree` stands for whatever `pkg/ui` at v0.0.23 offers to build a view tree in a test (look for the helper `pkg/ui`'s own `*_tests.blood` files use, for example in `pkg/ui/view_tests.blood`); use that helper with the same three assertions, and add the same check for the `Error` phase and for a selected neuron whose detail block is missing.
+`ui.View.headless_tree` stands for whatever `pkg/ui` at v0.0.24 offers to build a view tree in a test (look for the helper `pkg/ui`'s own `*_tests.blood` files use, for example in `pkg/ui/view_tests.blood`); use that helper with the same three assertions, and add the same check for the `Error` phase and for a selected neuron whose detail block is missing.
 
-Run: `scripts/sandbox/run.sh 'BLOOD_CC=/usr/local/bin/nx-cc blood test pkg/app pkg/view'`
+Run: `scripts/sandbox/run.sh 'blood test pkg/app pkg/view'`
 Expected: FAIL.
 
 - [ ] **Step 2: Implement** to the rules above. `style.blood` holds the colour ramp and the five accent colours as constants with their RGB values; nothing else in the code names a colour.
 
-Run: `scripts/sandbox/run.sh 'BLOOD_CC=/usr/local/bin/nx-cc blood test pkg/app pkg/view'`
+Run: `scripts/sandbox/run.sh 'blood test pkg/app pkg/view'`
 Expected: PASS.
 
 - [ ] **Step 3: Commit**
@@ -3122,15 +3134,13 @@ pub layer DiskPlatform: nx.app.Platform {
     }
 }
 ```
-`read_range` opens the file, checks `offset + length` against its size (status `Failed` if past the end, `NotFound` if missing), reads with `std.sys.Fs.read_exact_at` when `length > 0`, the whole file otherwise. Adapt the layer syntax to how `pkg/ui/app` or `std` define layers at v0.0.23 (the service and layer forms were read in `std` on 2026-12-26).
+`read_range` opens the file, checks `offset + length` against its size (status `Failed` if past the end, `NotFound` if missing), reads with `std.sys.Fs.read_exact_at` when `length > 0`, the whole file otherwise. Adapt the layer syntax to how `pkg/ui/app` or `std` define layers at v0.0.24 (the service and layer forms were read in `std` on 2026-12-26).
 
-Remote packs on native: check whether `std` at v0.0.23 has an HTTP client (`blood map --sig 'std.net.http.*'`, `blood map --sig 'std.*fetch*'`).
+Remote packs on native: check whether `std` at v0.0.24 has an HTTP client (`blood map --sig 'std.net.http.*'`, `blood map --sig 'std.*fetch*'`).
 - If it has one: `Read` with an `http(s)://` URL uses it with a `Range` header and the same status and length rules as A6's bridge; verified chunks are written to `~/.cache/nx/<sha256>` and the native target sends `CacheGet` / `CachePut` / `CacheDelete` / `CacheList` against that directory, using the same `CacheIndex` policy (set `State.target` handling in B2 so cache requests go out when the pack URL is remote, on either target).
 - If it has none: native opens local packs; `docs/results/D1.md` records the gap with the API searched, and the owner question "fetch packs natively with a small Blood HTTP client over `std.net` TCP and TLS, or download packs with a CLI step" goes in the result file.
 
-Loop (`main.blood`), from the T7 spike: open the runner and window; each turn `r.next(mut st, shell, draw_fn, update_fn)` inside `provide { DiskPlatform }`; `update_fn` turns `ViewMsg` into commands with `to_commands`, applies them, runs `nx.app.update` for `Pump` and `Tick` messages, and schedules the next `Pump` and `Tick` with `cmds.after` from `Effects`. After each turn: if `state.rev` changed or the window size changed, `Resize` the state, `build_scene` with `POINT_BUDGET_NATIVE`, `render`, `replace_image`, `invalidate`; then, if the pointer moved, `hover_at`. The frame's size is the map slot's size in physical pixels, clamped by `Frame.resize` to 1280 x 720; a larger slot shows the upscaled image. Pointer coordinates are mapped from slot to frame pixels before `hover_at`.
-
-Build wrapper: until the Blood pin moves to 0.0.24 (which fixes the inline-asm refusal), keep `BLOOD_CC=/usr/local/bin/nx-cc`. The pin task removes the wrapper from `check.sh`, the Dockerfile and the test commands, and re-applies `web/vendor/ui-web.patch` to the 0.0.24 `ui.web` sources (it may no longer apply).
+Loop (`main.blood`), from the T7 spike: open the runner and window; each turn `r.next(mut st, shell, draw_fn, update_fn)` inside `provide { DiskPlatform }`; `update_fn` turns `ViewMsg` into commands with `to_commands`, calls `nx.view.track`, applies them, runs `nx.app.update` for `Pump` and `Tick` messages, and schedules the next `Pump` and `Tick` with `cmds.after` from `Effects`. After each turn: if `state.rev` changed or the window size changed, `Resize` the state, `build_scene` with `POINT_BUDGET_NATIVE`, `render`, `replace_image`, `invalidate`; then, if the pointer moved, `hover_at`. The frame's size is the map slot's size in physical pixels, clamped by `Frame.resize` to 1280 x 720; a larger slot shows the upscaled image. Pointer coordinates are mapped from slot to frame pixels before `hover_at`.
 
 - [ ] **Step 0: Check that `v.image` scales**
 
@@ -3177,7 +3187,7 @@ test "tiny take renders the same frames twice" {
 ```
 (The pack path in `tiny_orbit.json` is `pack://tiny`; `take_hashes` maps it to the given directory.)
 
-Run: `scripts/sandbox/run.sh 'BLOOD_CC=/usr/local/bin/nx-cc blood test apps/native'`
+Run: `scripts/sandbox/run.sh 'blood test apps/native'`
 Expected: FAIL.
 
 - [ ] **Step 2: Implement** `args.blood`, `platform_native.blood`, `take_render.blood` (`take_hashes(take, root) -> Vec<str>` and the `--take` writer), and `main.blood`. Run the tests to PASS.
@@ -3189,7 +3199,7 @@ Expected: bench prints its table with 294,912 points once all layers are loaded;
 
 - [ ] **Step 4: Package for the owner's laptop**
 
-Build `out/native/nx-native.tgz` (binary, `lib/`, a `README.txt` with the two commands below) and copy it to `/home/novusedge/Projects/blood-neurons/out/native/` as in T7 Step 5. The pack goes alongside as `out/native/pack-qwen3.5-4b-bf16.tgz` only if it is under 1 GB (laptop download rule); otherwise the owner question about pack hosting covers it. Commands for the owner: `LD_LIBRARY_PATH=./lib ./nx-native --pack ./qwen3.5-4b/bf16 --hud` and `LD_LIBRARY_PATH=./lib ./nx-native --pack ./qwen3.5-4b/bf16 --bench 300 --size 1280x720`. Do not run them on the laptop yourself.
+Build `out/native/nx-native.tgz` (binary and a `README.txt` with the two commands below; the laptop needs the AUR `wgpu-native` 29.0.1.1) and copy it to `/home/novusedge/Projects/blood-neurons/out/native/` as in T7 Step 5. The pack goes alongside as `out/native/pack-qwen3.5-4b-bf16.tgz` only if it is under 1 GB (laptop download rule); otherwise the owner question about pack hosting covers it. Commands for the owner: `./nx-native --pack ./qwen3.5-4b/bf16 --hud` and `./nx-native --pack ./qwen3.5-4b/bf16 --bench 300 --size 1280x720`. Do not run them on the laptop yourself.
 
 - [ ] **Step 5: Commit**
 
@@ -3224,7 +3234,7 @@ The wasm `Model` is `{ app: nx.app.State, ui: nx.view.UiState, scene: nx.app.Sce
 
 `update` on web handles `Pump` without the `Platform` service: the outbox is drained by JS through `nx_take_requests`, and `Pump` only applies the inbox (B2's `update` already does this; `pump` is the native-only path).
 
-`web/main.js` changes from the spike: use A6's `takeRequests` and `deliverReplies` with `new Bridge({ cache: new CacheApiCache('nx-v1') })`; requests are taken every frame in a microtask queued from `onFrame` (allocating inside `onFrame` detaches the frame views) and replies delivered as they resolve; keep one outstanding batch per kind of work at most `MAP_CONCURRENCY` fetches, as queued by the app (JS does not reorder or drop requests). Blit as in T6. Pointer input reaches Blood through the `View.surface` handlers (or the T6 fallback). `#map` stays outside scroll containers and the page clips with `overflow: hidden`: the spike only ever saw a zero slot clip.
+`web/main.js` changes from the spike: use A6's `takeRequests` and `deliverReplies` with `new Bridge({ cache: new CacheApiCache('nx-v1') })`; requests are taken every frame in a microtask queued from `onFrame` (allocating inside `onFrame` detaches the frame views) and replies delivered as they resolve; keep one outstanding batch per kind of work at most `MAP_CONCURRENCY` fetches, as queued by the app (JS does not reorder or drop requests). Blit as in T6. Pointer input reaches Blood through the `View.surface` handlers (or the T6 fallback). The input model is C1's, wired by `nx.view.draw`: `on_drag` owns press, drag and click, `on_input` takes moves and the wheel and passes `Down` and `Up`, and zoom is the wheel plus C1's `+`/`-` keys and buttons, with no held-key state. On web `dy` is the DOM delta in pixels, not 36 per notch: record the value of one notch in `docs/results/D2.md` and, if a notch zooms far more than on native, scale it in `web/main.js`. The web `update` calls `to_commands` and then `nx.view.track`, as the native host does. `#map` stays outside scroll containers and the page clips with `overflow: hidden`: the spike only ever saw a zero slot clip.
 
 `scripts/web-serve.sh`: caddy serves `out/web` at `/` and `/data/packs` at `/packs/`, with `Range` support (caddy's file server handles it) and `Cache-Control: no-cache` on `registry.json` and `manifest.json`.
 
@@ -3269,10 +3279,10 @@ test "render clamps absurd sizes" {
 6. Read `performance.memory` where available and the wasm `memory.buffer.byteLength` after the flythrough; print both.
 7. Reload once more and check that the second load makes no network request for any chunk it already cached (count `/packs/.../seg/` requests with `page.on('request')`): only `registry.json` and `manifest.json` go to the network.
 
-Run: `scripts/sandbox/run.sh 'BLOOD_CC=/usr/local/bin/nx-cc blood test apps/web && bun test web/'`
+Run: `scripts/sandbox/run.sh 'blood test apps/web && bun test web/'`
 Expected: FAIL (Blood tests).
 
-- [ ] **Step 2: Implement** `app.blood` and the export changes, the `main.js` and serve-script changes. Run: `scripts/sandbox/run.sh 'BLOOD_CC=/usr/local/bin/nx-cc blood test apps/web && bun test web/'`. Expected: PASS.
+- [ ] **Step 2: Implement** `app.blood` and the export changes, the `main.js` and serve-script changes. Run: `scripts/sandbox/run.sh 'blood test apps/web && bun test web/'`. Expected: PASS.
 
 - [ ] **Step 3: End to end in the sandbox**
 

@@ -1,5 +1,4 @@
-/// The spike's pure parts, apart from `nx.native` so that `blood test` needs no `ui` link: an external
-/// `ui` only compiles with `scripts/native-cc.sh`.
+/// The spike's pure parts, apart from `nx.native` so that `blood test` needs no `ui` link.
 namespace nx.frame
 
 @derive(Copy)
