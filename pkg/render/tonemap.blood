@@ -1,0 +1,43 @@
+namespace nx.render
+
+// out = 255 * (1 - exp(-TONE_K * acc / TONE_S)). TONE_S is one full hit, so a lone
+// full-colour hit lands at 200 and about four overlapping ones reach white. The table is
+// indexed by acc >> TONE_SHIFT; it is flat at 255 well before its last entry.
+const TONE_K: f32 = 1.53
+const TONE_S: f32 = 255.0
+const TONE_SHIFT: u32 = 0u32
+const TONE_LEN: u32 = 4096u32
+
+fn tone_table() -> Vec<u8> {
+    let table: Vec<u8> = Vec.with_capacity(TONE_LEN.to_u64())
+    for i in 0..TONE_LEN {
+        let acc = (i << TONE_SHIFT).to_f32()
+        let lit = 1.0 - std.f32.exp(-TONE_K * acc / TONE_S)
+        table.push(std.f32.round(255.0 * lit).to_u8())
+    }
+    table
+}
+
+fn tone_of(table: [u8], acc: u32) -> u8 {
+    table[std.num.min(acc >> TONE_SHIFT, TONE_LEN - 1).to_u64()]
+}
+
+fn tonemap(mut f: Frame) {
+    let pixels = f.w.to_u64() * f.h.to_u64()
+    let table = f.tone.view_of()
+    let acc = f.acc.view_of()
+    let rgba = f.rgba.view_of_mut()
+    for i in 0..pixels {
+        rgba[i * 4] = tone_of(table, acc[i * 3])
+        rgba[i * 4 + 1] = tone_of(table, acc[i * 3 + 1])
+        rgba[i * 4 + 2] = tone_of(table, acc[i * 3 + 2])
+        rgba[i * 4 + 3] = 255u8
+    }
+}
+
+pub fn tonemap_monotonic(f: Frame) -> bool {
+    for i in 1..f.tone.len() {
+        if f.tone[i] < f.tone[i - 1] { return false }
+    }
+    true
+}

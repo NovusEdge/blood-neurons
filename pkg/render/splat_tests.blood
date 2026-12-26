@@ -1,0 +1,200 @@
+namespace nx.render
+
+pub const GOLDEN_320: str = "c90af59722b66d0bfb64af8274b9c42cc0ba9167e8e8c192d022a7cd5e6b33a7"
+
+// The LCG relies on wrapping multiplication; Blood traps on overflow without this.
+@overflow(wrap)
+fn cloud(n: u64, seed: u64) -> Points {
+    let p = Points {}
+    let s = seed
+    for i in 0..n {
+        s = (s * 6364136223846793005u64 + 1442695040888963407u64)
+        let x = ((s >> 40).to_f32() / 16777216.0) * 8.0 - 4.0
+        s = (s * 6364136223846793005u64 + 1442695040888963407u64)
+        let y = ((s >> 40).to_f32() / 16777216.0) * 8.0 - 4.0
+        s = (s * 6364136223846793005u64 + 1442695040888963407u64)
+        let z = ((s >> 40).to_f32() / 16777216.0) * 8.0 - 4.0
+        p.push(Vec3 { x, y, z }, Rgb { r: (i % 256).to_u8(), g: 128u8, b: 255u8 }, (i % 3).to_u8())
+    }
+    p
+}
+
+fn cam() -> Camera { Camera { target: Vec3 { x: 0.0, y: 0.0, z: 0.0 }, distance: 14.0, yaw: 0.6, pitch: 0.3 } }
+
+// Looks down -z from distance 5 at the origin.
+fn front() -> Camera { Camera { target: Vec3 { x: 0.0, y: 0.0, z: 0.0 }, distance: 5.0, yaw: 0.0, pitch: 0.0 } }
+
+// The world position on the z = 0 plane that `front` shows at pixel (px, py).
+fn at_pixel(f: Frame, px: f32, py: f32) -> Vec3 {
+    let view = View.new(front(), f.w, f.h)
+    let scale = 5.0 / view.focal
+    Vec3 { x: (px - view.center_x) * scale, y: (view.center_y - py) * scale, z: 0.0 }
+}
+
+fn pixel(f: Frame, x: u64, y: u64) -> (u8, u8, u8, u8) {
+    let at = (y * f.w.to_u64() + x) * 4
+    (f.rgba[at], f.rgba[at + 1], f.rgba[at + 2], f.rgba[at + 3])
+}
+
+fn frame(w: u32, h: u32) -> Frame {
+    let f = Frame.new()
+    let _ = f.resize(w, h)
+    f
+}
+
+test "golden frame" {
+    let f = frame(320u32, 180u32)
+    render(mut f, cam(), cloud(2000u64, 1u64), [])
+    assert frame_sha256(f) == GOLDEN_320
+}
+
+test "band count does not change the image" (seed: u64, mut t: std.Tape) {
+    let pts = cloud(500u64, seed)
+    let a = frame(160u32, 90u32)
+    let b = frame(160u32, 90u32)
+    render_bands(mut a, cam(), pts, [], 1u32)
+    render_bands(mut b, cam(), pts, [], 1u32 + t.pick(16u64).to_u32())
+    assert a.rgba == b.rgba
+}
+
+test "point order does not change the image" (seed: u64) {
+    let pts = cloud(400u64, seed)
+    let rev = Points {}
+    for i in 0..pts.pos.len() {
+        let j = pts.pos.len() - 1u64 - i
+        rev.push(pts.pos[j], pts.color[j], pts.size[j])
+    }
+    let a = frame(160u32, 90u32)
+    let b = frame(160u32, 90u32)
+    render(mut a, cam(), pts, [])
+    render(mut b, cam(), rev, [])
+    assert a.rgba == b.rgba
+}
+
+test "a centred point is written as RGBA at tonemap level 200" {
+    let f = frame(65u32, 65u32)
+    let p = Points {}
+    p.push(at_pixel(f, 32.5, 32.5), Rgb { r: 255u8, g: 0u8, b: 0u8 }, 1u8)
+    render(mut f, front(), p, [])
+    assert pixel(f, 32u64, 32u64) == (200u8, 0u8, 0u8, 255u8)
+    // The kernel is round: the same value left, right, above and below.
+    let side = pixel(f, 31u64, 32u64)
+    assert side.0 > 0u8 && side.0 < 200u8
+    assert pixel(f, 33u64, 32u64) == side
+    assert pixel(f, 32u64, 31u64) == side
+    assert pixel(f, 32u64, 33u64) == side
+}
+
+test "a kernel cut by an edge does not wrap to the other side" {
+    let f = frame(65u32, 65u32)
+    let white = Rgb { r: 255u8, g: 255u8, b: 255u8 }
+    let p = Points {}
+    p.push(at_pixel(f, 65.5, 20.5), white, 2u8)
+    p.push(at_pixel(f, -0.5, 45.5), white, 2u8)
+    render(mut f, front(), p, [])
+    assert pixel(f, 64u64, 20u64).0 > 0u8
+    assert pixel(f, 0u64, 45u64).0 > 0u8
+    for y in 17..=23u64 { assert pixel(f, 0u64, y).0 == 0u8 && pixel(f, 0u64, y + 1).0 == 0u8 }
+    for y in 42..=48u64 { assert pixel(f, 64u64, y).0 == 0u8 && pixel(f, 64u64, y - 1).0 == 0u8 }
+}
+
+test "a pile of points saturates at white" {
+    let f = frame(17u32, 17u32)
+    let p = Points {}
+    for _ in 0..5000u64 {
+        p.push(Vec3 { x: 0.0, y: 0.0, z: 0.0 }, Rgb { r: 255u8, g: 255u8, b: 255u8 }, 0u8)
+    }
+    render(mut f, front(), p, [])
+    assert pixel(f, 8u64, 8u64) == (255u8, 255u8, 255u8, 255u8)
+}
+
+test "points behind the camera draw nothing" {
+    let p = Points {}
+    p.push(Vec3 { x: 0.0, y: 0.0, z: 100.0 }, Rgb { r: 255u8, g: 255u8, b: 255u8 }, 2u8)
+    let f = frame(64u32, 64u32)
+    render(mut f, front(), p, [])
+    let empty = frame(64u32, 64u32)
+    render(mut empty, front(), Points {}, [])
+    assert f.rgba == empty.rgba
+}
+
+test "a second render leaves nothing of the first" {
+    let f = frame(64u32, 64u32)
+    render(mut f, cam(), cloud(500u64, 2u64), [])
+    render(mut f, cam(), Points {}, [])
+    let empty = frame(64u32, 64u32)
+    render(mut empty, cam(), Points {}, [])
+    assert f.rgba == empty.rgba
+}
+
+test "a line covers its span and only its row" {
+    let f = frame(65u32, 65u32)
+    let line = Line {
+        a: at_pixel(f, 10.5, 30.5),
+        b: at_pixel(f, 50.5, 30.5),
+        color: Rgb { r: 0u8, g: 255u8, b: 0u8 },
+    }
+    render(mut f, front(), Points {}, [line])
+    for x in 10..=50u64 { assert pixel(f, x, 30u64).1 >= 198u8 }
+    assert pixel(f, 9u64, 30u64).1 == 0u8
+    assert pixel(f, 51u64, 30u64).1 == 0u8
+    for x in 0..65u64 { assert pixel(f, x, 28u64).1 == 0u8 && pixel(f, x, 32u64).1 == 0u8 }
+    assert pixel(f, 30u64, 30u64).0 == 0u8 && pixel(f, 30u64, 30u64).2 == 0u8
+}
+
+test "a line between two rows splits its light between them" {
+    let f = frame(65u32, 65u32)
+    // A steep line, so the split is between columns 20 and 21.
+    let line = Line {
+        a: at_pixel(f, 21.0, 10.5),
+        b: at_pixel(f, 21.0, 50.5),
+        color: Rgb { r: 0u8, g: 0u8, b: 255u8 },
+    }
+    render(mut f, front(), Points {}, [line])
+    let left = pixel(f, 20u64, 30u64).2
+    let right = pixel(f, 21u64, 30u64).2
+    assert left > 90u8 && left < 160u8
+    assert right > 90u8 && right < 160u8
+    assert pixel(f, 19u64, 30u64).2 == 0u8 && pixel(f, 22u64, 30u64).2 == 0u8
+}
+
+test "a line with one end behind the camera still draws" {
+    let f = frame(64u32, 64u32)
+    let white = Rgb { r: 255u8, g: 255u8, b: 255u8 }
+    let line = Line { a: Vec3 { x: -1.0, y: 0.0, z: 0.0 }, b: Vec3 { x: 1.0, y: 0.5, z: 100.0 }, color: white }
+    render(mut f, front(), Points {}, [line])
+    let empty = frame(64u32, 64u32)
+    render(mut empty, front(), Points {}, [])
+    assert f.rgba != empty.rgba
+}
+
+test "extreme sizes clamp and never trap" {
+    let f = frame(0u32, 0u32)
+    assert f.w == 1u32 && f.h == 1u32
+    let line = Line { a: Vec3 { x: -9.0, y: -9.0, z: 0.0 }, b: Vec3 { x: 9.0, y: 9.0, z: 0.0 }, color: Rgb { r: 9u8, g: 9u8, b: 9u8 } }
+    render(mut f, cam(), cloud(100u64, 3u64), [line])
+    let _ = f.resize(7680u32, 4320u32)
+    assert f.w == MAX_W && f.h == MAX_H
+    assert f.rgba.len() == MAX_W.to_u64() * MAX_H.to_u64() * 4u64
+    render(mut f, cam(), cloud(100u64, 3u64), [line])
+}
+
+test "tonemap is monotonic" {
+    let f = Frame.new()
+    assert tonemap_monotonic(f)
+}
+
+@budget(max_heap_allocs: 0)
+fn warm_render(mut f: Frame, pts: Points) { render(mut f, cam(), pts, []) }
+
+test "warm frames allocate nothing" {
+    let f = Frame.new()
+    let pts = cloud(3000u64, 9u64)
+    let _ = f.resize(320u32, 180u32)
+    f.reserve_points(pts.pos.len())
+    render(mut f, cam(), pts, [])
+    let before = std.perf.heap_allocs()
+    warm_render(mut f, pts)
+    warm_render(mut f, pts)
+    assert std.perf.heap_allocs() == before
+}
