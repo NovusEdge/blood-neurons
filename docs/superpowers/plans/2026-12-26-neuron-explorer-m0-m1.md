@@ -2006,7 +2006,7 @@ git commit -s -m "feat(pack): chunk codec, manifest, writer, verified reader, ty
   pub fn pick(f: Frame, pts: Points, x: f32, y: f32, radius_px: f32) -> Option<u32>       // index into pts, nearest within radius, nearer depth wins ties
   pub fn frame_sha256(f: Frame) -> str
   pub fn Camera.orbit(c: Camera, dyaw: f32, dpitch: f32) -> Camera      // pitch clamped to (-89, 89) degrees
-  pub fn Camera.zoom(c: Camera, factor: f32) -> Camera                   // distance clamped to [0.5, 500]
+  pub fn Camera.zoom(c: Camera, factor: f32) -> Camera                   // distance * factor, clamped to [0.5, 500]
   pub fn Camera.lerp(a: Camera, b: Camera, t: f32) -> Camera
   ```
 
@@ -2421,6 +2421,7 @@ git commit -s -m "feat(packer): canonical dataset to three-tier pack, validated 
   pub const DETAIL_BLOCKS_IN_MEMORY: u64 = 64u64   // LRU; keeps wasm memory bounded on long sessions
   pub const NEURON_CAP: u64 = 9000000u64           // upper end of the spec's 7-9M range until the default is decided
   pub const CLICK_SLOP: f32 = 4.0f32               // a drag that ends within this many points of the press, on both axes, is a click
+  pub const ZOOM_PER_POINT: f32 = 0.003f32         // camera distance factor is exp(dy * this); a native wheel notch is 36 points
 
   // platform.blood
   @derive(Copy, Eq) pub enum Status { Ok, NotFound, Failed }
@@ -2849,12 +2850,15 @@ View layout (all drawn with `ui.View` from `pkg/ui` at v0.0.24; look up containe
 - Error phase: a centred message with the error text and the pack URL.
 - Fonts: use the font `ui` bundles at v0.0.24 if it is not Inter, Geist or Source Serif; otherwise self-host a less common open face and record which in `docs/results/C1.md`.
 
-`to_commands` maps: `Drag` to `Orbit { dyaw: dx * 0.005, dpitch: dy * 0.005 }`, where `dx` and `dy` are the step from `u.drag_last` (the `ui.DragEvent` offsets are cumulative); `Wheel` to `Zoom { factor: exp(dy * 0.001) }`; `Pointer` to `PointerAt`; `Click` to `Select { id: s.hover }`; `PickModel { i }` to `OpenPack` with the entry's pack URL resolved against the registry URL.
+`to_commands` maps: `Drag` to `Orbit { dyaw: dx * 0.005, dpitch: dy * 0.005 }`, where `dx` and `dy` are the step from `u.drag_last` (the `ui.DragEvent` offsets are cumulative); `Wheel` to `Zoom { factor: exp(dy * nx.app.ZOOM_PER_POINT) }`; `Pointer` to `PointerAt`; `Click` to `Select { id: s.hover }`; `PickModel { i }` to `OpenPack` with the entry's pack URL resolved against the registry URL.
 
 Input rules from the owner's laptop run on Blood 0.0.24 (2026-12-26):
 - Drag works through `on_drag`.
-- Wheel events arrive with `dx` 0 and `dy` in multiples of 36. Zoom uses the wheel; there are no zoom keys or buttons.
-- No held-key controls: stock `pkg/ui` never emits KeyUp on Linux (upstream #3340).
+- Wheel events arrive with `dx` 0 and `dy` in multiples of 36, one notch being 36. The wheel is the main zoom.
+- Sign: `pkg/ui` defines `+dy` as scrolling down (the `Wheel` event's doc comment in `pkg/ui/step.blood`), and `Zoom.factor` multiplies the camera distance, so negative `dy` (wheel rolled up) zooms in. The owner's log has both signs and does not record which way the wheel turned.
+- `ZOOM_PER_POINT` is 0.003, so one notch changes the distance by about 11% and the whole `[0.5, 500]` range takes about 64 notches. At 0.001 a notch is 3.7% and the range takes about 192.
+- `+` and `-` keys and two buttons in the top bar also zoom, each sending `Zoom` with the factor of one notch (`+` zooms in). `+` and `-` typed into the search field do not zoom.
+- No held-key state: stock `pkg/ui` never emits KeyUp on Linux (upstream #3340). Each KeyDown, auto-repeat included, sends one `Orbit` or `Zoom` step. Check that a modifier does not stick after a shortcut in the search field.
 
 `specs/registry.md` (new): the `nx.registry` version 1 format that `parse_registry` reads. It is a public contract from M4.
 
@@ -2950,7 +2954,8 @@ test "drag orbits and wheel zooms" {
     let u = UiState {}
     track(mut u, .DragStart { x: 100.0, y: 100.0 })
     assert to_commands(s, u, .Drag { x: 110.0, y: 100.0 })[0] is .Orbit { .. }
-    assert to_commands(s, u, .Wheel { dy: -36.0 })[0] is .Zoom { .. }
+    let zoom = to_commands(s, u, .Wheel { dy: -36.0 })[0]
+    assert zoom is .Zoom { factor } && factor < 1.0              // wheel up zooms in
 }
 
 test "a second drag step orbits by the step, not by the total" {
@@ -3229,7 +3234,7 @@ The wasm `Model` is `{ app: nx.app.State, ui: nx.view.UiState, scene: nx.app.Sce
 
 `update` on web handles `Pump` without the `Platform` service: the outbox is drained by JS through `nx_take_requests`, and `Pump` only applies the inbox (B2's `update` already does this; `pump` is the native-only path).
 
-`web/main.js` changes from the spike: use A6's `takeRequests` and `deliverReplies` with `new Bridge({ cache: new CacheApiCache('nx-v1') })`; requests are taken every frame in a microtask queued from `onFrame` (allocating inside `onFrame` detaches the frame views) and replies delivered as they resolve; keep one outstanding batch per kind of work at most `MAP_CONCURRENCY` fetches, as queued by the app (JS does not reorder or drop requests). Blit as in T6. Pointer input reaches Blood through the `View.surface` handlers (or the T6 fallback). The input model is C1's, wired by `nx.view.draw`: `on_drag` owns press, drag and click, `on_input` takes moves and the wheel and passes `Down` and `Up`, and zoom uses the wheel with no held-key controls. The web `update` calls `to_commands` and then `nx.view.track`, as the native host does. `#map` stays outside scroll containers and the page clips with `overflow: hidden`: the spike only ever saw a zero slot clip.
+`web/main.js` changes from the spike: use A6's `takeRequests` and `deliverReplies` with `new Bridge({ cache: new CacheApiCache('nx-v1') })`; requests are taken every frame in a microtask queued from `onFrame` (allocating inside `onFrame` detaches the frame views) and replies delivered as they resolve; keep one outstanding batch per kind of work at most `MAP_CONCURRENCY` fetches, as queued by the app (JS does not reorder or drop requests). Blit as in T6. Pointer input reaches Blood through the `View.surface` handlers (or the T6 fallback). The input model is C1's, wired by `nx.view.draw`: `on_drag` owns press, drag and click, `on_input` takes moves and the wheel and passes `Down` and `Up`, and zoom is the wheel plus C1's `+`/`-` keys and buttons, with no held-key state. On web `dy` is the DOM delta in pixels, not 36 per notch: record the value of one notch in `docs/results/D2.md` and, if a notch zooms far more than on native, scale it in `web/main.js`. The web `update` calls `to_commands` and then `nx.view.track`, as the native host does. `#map` stays outside scroll containers and the page clips with `overflow: hidden`: the spike only ever saw a zero slot clip.
 
 `scripts/web-serve.sh`: caddy serves `out/web` at `/` and `/data/packs` at `/packs/`, with `Range` support (caddy's file server handles it) and `Cache-Control: no-cache` on `registry.json` and `manifest.json`.
 
