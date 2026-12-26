@@ -43,7 +43,7 @@ Inputs and conditions the spec implies but no feature test would hit by accident
 1. **A server answers a range request wrongly.** It ignores `Range` and returns 200 with the whole file, returns an HTML error page with status 200, or returns a 206 of a different length. The bridge must reject or slice by checking status and length, and the app must reject any chunk whose SHA-256 differs, retry it once, then mark it failed and keep drawing what it has. Tests: A6 (bridge, mocked fetch), B2 (loader, corrupt chunk bytes).
 2. **A pack newer than the app, or a truncated manifest.** `min_reader` above the reader's version, unknown chunk `kind`, or a manifest cut mid-file. The app shows "this pack needs a newer app" or "pack manifest is damaged" and draws nothing partial; it never traps. Tests: A3.
 3. **Odd search input.** Empty string, whitespace only, a query with a leading space (`" the"`), a newline, emoji, combining marks, regex metacharacters, a 10,000-byte paste. No trap, bounded work, results stable. Displayed tokens show leading spaces and control characters visibly. Tests: B3.
-4. **Extreme map sizes.** A window or surface of 0 x 0, 1 x 1, 7680 x 4320, or device pixel ratio 3. The renderer clamps the internal size (1 x 1 to 1920 x 1080), allocates only on a size change, and never traps. Tests: A4, D1, D2.
+4. **Extreme map sizes.** A window or surface of 0 x 0, 1 x 1, 7680 x 4320, or device pixel ratio 3. The renderer clamps the internal size (1 x 1 to 1280 x 720; a larger window shows the upscaled image), allocates only on a size change, and never traps. Tests: A4, D1, D2.
 5. **wasm memory growth mid-exchange.** A reply larger than the current wasm memory forces `memory.grow`, which detaches every JS view. The bridge must re-read `memory.buffer` after every `blood_alloc` and free what it allocated. Tests: A6.
 
 ---
@@ -1710,7 +1710,7 @@ Expected: about 480 MB in `/data/src`; catalog checksums OK. Copy `SOURCES` back
 
 - [ ] **Step 2: Probe the inputs and pin the mapping**
 
-`probe.py` prints, for every npz, each key with dtype and shape, and for the catalog the row count, the count of `supported_BH`, uniqueness of `(layer, neuron, sign)`, the distinct `confidence_flag` values, and whether every layer's `cell` values are a permutation of 0..9215. It also reads upstream `explorer/server.py` (fetch it at the pinned commit) to confirm which of `up`/`down` means the positive steering pole and how `connections.npz` encodes padding and `k`. Write the output into `docs/results/A1.md`.
+`probe.py` prints, for every npz, each key with dtype and shape, and for the catalog the row count, the count of `supported_BH`, uniqueness of `(layer, neuron, sign)`, the distinct `confidence_flag` values, and whether every layer's `cell` values are a permutation of 0..9215. For the connection caches it also records, before the importer is written, how many (source, target) pairs appear both in one neuron's `down` list and in the other's `up` list, and whether sign and weight agree for them. It also reads upstream `explorer/server.py` (fetch it at the pinned commit) to confirm which of `up`/`down` means the positive steering pole and how `connections.npz` encodes padding and `k`. Write the output into `docs/results/A1.md`.
 
 Expected facts (from `docs/spec.md` section 3): `layout_writes.npz` `cell` int16 [32, 9216]; `steer_index.npz` `up`, `down` int32 [32, 9216, 12], `up_kl`, `down_kl` f32 [32, 9216]; `connections.npz` `{down,up}_{z,layer,n,sign}` [32, 9216, 24] f16, i8, i16, i8, plus `k`; catalog 589,824 rows, 41,963 with `supported_BH`. If `lens_index`, `s_index`, `r_index` or `jpp_index` do not share steer's `up`/`down` layout, write their actual layout in the result file and map them by what the probe shows (token ids per pole and rank, plus any score arrays as lens scores); if one carries no per-pole token ids at all, import it as stats and say so in the result file.
 
@@ -1759,7 +1759,7 @@ Expected: FAIL on import.
 
 - [ ] **Step 4: Implement the importer**
 
-`catalog.py`: reads one shard at a time with `pyarrow.parquet.read_table(path, columns=[...])`, yields per-layer arrays; `sign` +1 maps to pole 0 and -1 to pole 1; asserts `(layer, neuron, sign)` unique. `upstream.py`: loads each npz with `numpy.load(..., allow_pickle=False)`, maps `up` to pole 0 and `down` to pole 1 (or as the probe in Step 2 decided), converts cells to `x = (cell % 96) / 95`, `y = (cell // 96) / 95` (so `x` and `y` are exactly upstream's `i / (gridSide - 1)` and `j / (gridSide - 1)` from `explorer/static/map3d.js` lines 73-79 at the pinned commit, and the app's sheet geometry reproduces upstream positions), and stores `cell` too, turns connections into link rows with `target = layer * 9216 + n`, `weight = float(z)`, `sign = sign`, skips padding entries, and keeps a link only when `0 < |target_layer - layer| <= link_window`. `build.py` `run(src, descriptor, out, link_window, expect_rows)`: copies the descriptor, writes per layer `neurons`, `layout`, `lens`, `links`, `stats` with `nx_tools.dataset` writers (which also write the parquet mirror), writes `lenses.arrow` and `vocab.arrow` (from upstream `vocab.json`, asserting that every catalog `vocabulary.json` entry has the same string at the same id), then the manifest with provenance per shard (`producer` = `nx-importer@<git describe>`, `engine` null, `dtype` `bf16`, `design` naming the catalog revision or upstream commit, other fields null) and `sources` (name, revision, licence). `expect_rows=(589824, 41963)` asserts the catalog row count and supported count with messages containing `catalog rows`. The `__main__` entry passes `expect_rows=(589824, 41963)` when the descriptor is Qwen3.5-4B.
+`catalog.py`: reads one shard at a time with `pyarrow.parquet.read_table(path, columns=[...])`, yields per-layer arrays; `sign` +1 maps to pole 0 and -1 to pole 1; asserts `(layer, neuron, sign)` unique. `upstream.py`: loads each npz with `numpy.load(..., allow_pickle=False)`, maps `up` to pole 0 and `down` to pole 1 (or as the probe in Step 2 decided), converts cells to `x = (cell % 96) / 95`, `y = (cell // 96) / 95` (so `x` and `y` are exactly upstream's `i / (gridSide - 1)` and `j / (gridSide - 1)` from `explorer/static/map3d.js` lines 73-79 at the pinned commit, and the app's sheet geometry reproduces upstream positions), and stores `cell` too, turns connections into link rows with `weight = float(z)` and `sign = sign`, where `source` is the neuron of the earlier layer (`specs/dataset.md`, Links): with `other = layer_of_entry * 9216 + n_of_entry`, a `down` entry of neuron n gives (n, other) and an `up` entry gives (other, n). It skips padding entries, keeps a link only when `0 < layer(target) - layer(source) <= link_window`, and deduplicates on (source, target) after both lists are read. A pair found in both lists must have the same sign and weight; if it does not, record the count of mismatches in `docs/results/A1.md` and keep the `down` value. Rows are written to the shard of their source, so an `up` entry can belong to an earlier layer's shard. `build.py` `run(src, descriptor, out, link_window, expect_rows)`: copies the descriptor, writes per layer `neurons`, `layout`, `lens`, `links`, `stats` with `nx_tools.dataset` writers (which also write the parquet mirror), writes `lenses.arrow` and `vocab.arrow` (from upstream `vocab.json`, asserting that every catalog `vocabulary.json` entry has the same string at the same id), then the manifest with provenance per shard (`producer` = `nx-importer@<git describe>`, `engine` null, `dtype` `bf16`, `design` naming the catalog revision or upstream commit, other fields null) and `sources` (name, revision, licence). `expect_rows=(589824, 41963)` asserts the catalog row count and supported count with messages containing `catalog rows`. The `__main__` entry passes `expect_rows=(589824, 41963)` when the descriptor is Qwen3.5-4B.
 
 Run: `scripts/sandbox/run.sh 'cd tools/py && uv run pytest -q tests/test_importer.py'`
 Expected: PASS.
@@ -1825,7 +1825,7 @@ Expected: FAIL, undefined.
 
 - [ ] **Step 2: Implement**
 
-`descriptor.blood`: navigate the `std.json.Value` with `get_view`, `at_view`, `as_str`, `as_u64`; every missing or mistyped member fails with its dotted path; apply the same checks as `nx_tools.descriptor.validate` (schema string, 40-hex revision, 64-hex tokenizer hash, one layer spec per layer, contiguous ranges, sum equals `neuron_count`, count below 2^32, known sites, and `meta.hash` optional but 64 lowercase hex when present; it is not compared here). `descriptor_hash` removes `meta.hash` (rebuild the `Object` without that key) and hashes `canonical_json`. `compare` follows the Python reference exactly, including field order (`identity`; then `topology`, `addressing`; marked fields sorted).
+`descriptor.blood`: navigate the `std.json.Value` with `get_view`, `at_view`, `as_str`, `as_u64`; every missing or mistyped member fails with its dotted path; apply the same checks as `nx_tools.descriptor.validate` (schema string, 40-hex revision, 64-hex tokenizer hash, one layer spec per layer, contiguous ranges, sum equals `neuron_count`, count below 2^32, known sites, and `meta.hash` optional but 64 lowercase hex when present; it is not compared here). `descriptor_hash` removes `meta.hash` (rebuild the `Object` without that key) and hashes `canonical_json`. `compare` follows the Python reference exactly, including field order (`identity`; then `topology`, `addressing`; marked fields sorted). Only `base_model` gives `identity`; a different `repo` is `Marked` with `repo`. The parser also refuses a `base_model` or `variant` that does not match `[a-z0-9][a-z0-9._-]{0,63}`.
 
 `safetensors.blood`: `n = read_u64(b, 0)`; refuse `n > 100 * 1024 * 1024` or `8 + n > b.len()`; parse the header JSON with `std.json.Value.parse_bytes(b[8..8+n])`; each member except `__metadata__` needs `dtype` in the known set, `shape` (u64 list), `data_offsets` `[start, end]` with `start <= end`, `end <= b.len() - data_start`, `end - start == product(shape) * size(dtype)`; sort by `start` and refuse overlaps. F16 to f32: decode sign, exponent and mantissa by hand (subnormals and infinities included); BF16 to f32: `from_bits(u16 << 16)`.
 
@@ -1897,7 +1897,8 @@ git commit -s -m "feat(formats): model descriptor parse, hash, compare; safetens
   pub struct Overview { r_supported: Vec<u32>, r_bright: Vec<u8>, lod_range: Vec<u32>, lod_x: Vec<u16>, lod_y: Vec<u16>, lod_n: Vec<u32>, lod_b: Vec<u8>, top_id: Vec<u32>, top_b: Vec<u8> }
   pub struct MapLayer { block: u32, id_base: u32, n: u32, x: Vec<u16>, y: Vec<u16>, flags: Vec<u8>, bright: Vec<u8>, tok: Vec<u32>, lnk: Vec<u32>, lnk_w: Vec<i8>, lnk_scale: f32 }
   pub struct DetailBlock { first: u32, count: u32, lens_nid: Vec<u32>, lens_id: Vec<u8>, lens_pole: Vec<u8>, lens_tok: Vec<u32>, lens_score: Vec<f32>,
-                           link_src: Vec<u32>, link_dst: Vec<u32>, link_w: Vec<f32>, stat_nid: Vec<u32>, stat_pole: Vec<u8>, stat_id: Vec<u16>, stat_v: Vec<f32> }
+                           link_nid: Vec<u32>, link_dir: Vec<u8>, link_other: Vec<u32>, link_w: Vec<f32>, link_kind: Vec<u8>,
+                           stat_nid: Vec<u32>, stat_pole: Vec<u8>, stat_id: Vec<u16>, stat_v: Vec<f32> }
   pub struct VocabBlock { first: u32, global: Vec<u32>, txt_off: Vec<u32>, txt: Vec<u8> }
   pub struct TokenIndexBlock { first: u32, post_off: Vec<u32>, post_nid: Vec<u32>, post_lens: Vec<u8>, post_pole: Vec<u8> }
   pub fn Overview.from_chunk(c: Chunk, m: Manifest) -> Overview fails { PackError }        // and to_columns(o) -> Vec<Column>
@@ -1906,7 +1907,7 @@ git commit -s -m "feat(formats): model descriptor parse, hash, compare; safetens
   pub fn VocabBlock.from_chunk(c: Chunk) -> VocabBlock fails { PackError }                  // validates UTF-8 of every entry
   pub fn TokenIndexBlock.from_chunk(c: Chunk, m: Manifest) -> TokenIndexBlock fails { PackError }
   pub fn VocabBlock.text(b: VocabBlock, local: u32) -> str
-  pub fn DetailBlock.rows_of(b: DetailBlock, id: u32) -> (u64, u64)   // lens row range for a neuron, by binary search; same for links and stats via links_of, stats_of
+  pub fn DetailBlock.rows_of(b: DetailBlock, id: u32) -> (u64, u64)   // lens row range for a neuron, by binary search; same for links and stats via links_of (one range per neuron, both directions), stats_of
   ```
   Each `from_chunk` checks the chunk kind code and every column's dtype and length against the spec and fails with `PackError.Column` naming the column; each type has `to_columns` for the packer.
 
@@ -1994,8 +1995,8 @@ git commit -s -m "feat(pack): chunk codec, manifest, writer, verified reader, ty
   pub fn Points.clear(mut p: Points)                                                      // keeps capacity
   pub fn Points.push(mut p: Points, pos: Vec3, color: Rgb, size: u8)
   @derive(Copy, Eq) pub struct Line { a: Vec3, b: Vec3, color: Rgb }
-  pub const MAX_W: u32 = 1920u32
-  pub const MAX_H: u32 = 1080u32
+  pub const MAX_W: u32 = 1280u32     // 720p until 1080p is measured on the owner's laptop (D1)
+  pub const MAX_H: u32 = 720u32
   pub struct Frame { w: u32, h: u32, rgba: Vec<u8>, ... private scratch ... }
   pub fn Frame.new() -> Frame
   pub fn Frame.resize(mut f: Frame, w: u32, h: u32) -> bool      // clamps to 1..MAX; reallocates only on change
@@ -2313,12 +2314,13 @@ git commit -s -m "feat(web): bridge storage primitives and strict range handling
 
 **Interfaces:**
 - Consumes: A2 (`parse_descriptor`, `parse_safetensors`), A3 (`PackWriter`, chunk kinds and `to_columns`), T4 dataset spec, T5 pack spec, `pkg/arrow` (`FileReader.new(src)`, `num_batches`, `read_batch(mut r, src, i) -> RecordBatch`, `RecordBatch.column_by_name(name) -> Option<view Array>`, `Array.Primitive(p)` with `p.u32_at(i)`, `p.f32_at(i)`, `p.u8_at(i)`, `p.i8_at(i)`, `Array.Binary(b)` with `b.get_str(i)`, `Array.Dictionary(..)` for `stat`: read `DictionaryArray` in `pkg/arrow/array.blood` at v0.0.23 for its accessors).
-- Produces: `nx-packer <dataset-dir> <pack-dir> [--codec zstd|none] [--seg-limit BYTES]`, exit 0 with a per-tier size table on stdout, exit 1 with one line per validation failure. Library entry for tests: `pub fn pack_dataset(src: str, out: str, zstd: bool, seg_limit: u64) -> PackReport fails { PackerError } needs { std.sys.Fs }`, `pub struct PackReport { tiers: Vec<(str, u64)>, chunks: u64, segments: u64, local_vocab: u32 }`.
+- Produces: `nx-packer <dataset-dir> <pack-dir> [--codec zstd|none] [--seg-limit BYTES] [--vocab-block N] [--index-block N] [--detail-neurons N]`, exit 0 with a per-tier size table on stdout, exit 1 with one line per validation failure. The last three options fix block sizes so the output can be compared with the reference packer's. Library entry for tests (with the same three block options as further parameters): `pub fn pack_dataset(src: str, out: str, zstd: bool, seg_limit: u64) -> PackReport fails { PackerError } needs { std.sys.Fs }`, `pub struct PackReport { tiers: Vec<(str, u64)>, chunks: u64, segments: u64, local_vocab: u32 }`.
 
 Build rules (normative): follow "Derivation from `nx.dataset/1`" and the column rules in `specs/pack-format.md`. Specific to this packer:
-- Detail blocks: contiguous neuron ids; close a block when its estimated raw size reaches 196,608 bytes (14 bytes per lens row, 12 per link row, 11 per stat row, plus headers) or at the last neuron; every neuron in exactly one block.
+- Detail blocks: contiguous neuron ids; close a block when its estimated raw size reaches 196,608 bytes (14 bytes per lens row, 14 per link row with two rows per dataset link, 11 per stat row, plus headers) or at the last neuron; every neuron in exactly one block. `--detail-neurons N` replaces the size rule with N neurons per block.
 - Vocab blocks of 8,192 local tokens; token-index blocks of 4,096 local tokens.
-- `notices` holds the licence notices (catalog Apache-2.0 NOTICE text summary, upstream MIT copyright line).
+- `notices` holds one line per source and the licence notices (catalog Apache-2.0 NOTICE text summary, upstream MIT copyright line).
+- The reference for every rule is `tools/py/nx_tools/pack_from_dataset.py`. All real arithmetic is binary64 and `p99` is nearest-rank.
 - The Arrow reader refuses a compressed body or a dictionary delta: the Python dataset validator does not detect either.
 - A map chunk covers one block, so map links need the link shards of every layer within `link_window` of it, not only the block's own shard.
 - Determinism: the same dataset gives byte-identical packs.
@@ -2363,7 +2365,7 @@ test "map tokens come from the steer lens in rank order" {
         let _ = pack_dataset("specs/fixtures/dataset/tiny", out.path(), false, 25165824u64)?
         let layer0 = load_map_layer_for_test(out.path(), 0u32)?
         let vocab = load_vocab_for_test(out.path())?
-        // make_tiny_dataset puts steer tokens tok1, tok2, tok3 on neuron 0, pole 0
+        // make_tiny_dataset puts steer tokens tok1, tok3, tok4 on neuron 0, pole 0
         assert vocab.text(layer0.tok[0]) == "tok1"
         out.close()?
     }
@@ -2371,12 +2373,14 @@ test "map tokens come from the steer lens in rank order" {
 ```
 Add a fourth test: a copy of the tiny dataset with one `lens` shard whose rows are out of order (write it in the test with `pkg/arrow` builders, or ship a pre-made broken copy under `specs/fixtures/dataset/tiny_unsorted/` generated by a `--unsorted` flag on `make_tiny_dataset.py`) must make `pack_dataset` fail with a `PackerError.Input` naming the file. `load_map_layer_for_test` and `load_vocab_for_test` are small helpers in the test file that open the manifest and decode one chunk.
 
+Add the derivation test, the one that shows the packer is correct: pack `specs/fixtures/dataset/tiny` with codec `none`, `vocab_block` 8, `index_block` 8 and 4 neurons per detail block. The overview, every map chunk, every vocab block and every token index block must have the same `sha256` as in `specs/fixtures/pack/tiny_none/manifest.json`, and the detail columns, concatenated over blocks in key order, must equal the fixture's. Compare with codec `none` only, because zstd output differs between implementations.
+
 Run: `scripts/sandbox/run.sh 'blood test apps/packer'`
 Expected: FAIL.
 
 - [ ] **Step 2: Implement**
 
-`dataset.blood` reads `descriptor.json` (parse and check the hash), `manifest.json`, and per block (one (layer, group)): `neurons`, `layout` (safetensors `xy`), `lens`, `links`, `stats` shards, checking each shard's SHA-256 against the manifest before parsing. `check.blood` applies the dataset rules the packer relies on (sort orders, id ranges, token ids below `vocab_size`, poles, link window) and collects `PackerError.Input { file, why }`. `vocab.blood` collects every token id from every lens shard in a first pass (a sorted, deduplicated `Vec<u32>`), then maps global to local ids by binary search, and reads texts from `vocab.arrow`. `tiers.blood` builds each chunk with the A3 `to_columns` functions and adds it to the `PackWriter` in the T5 order. `main.blood` parses arguments, runs `pack_dataset` inside `provide { std.sys.Host }`, writes the segments and manifest, prints the size table. Memory: process one block at a time for map and detail, with the link shards inside its window; keep only the vocabulary, postings and brightness arrays model-wide.
+`dataset.blood` reads `descriptor.json` (parse and check the hash), `manifest.json`, and per block (one (layer, group)): `neurons`, `layout` (safetensors `xy`), `lens`, `links`, `stats` shards, checking each shard's SHA-256 against the manifest before parsing. `check.blood` applies the dataset rules the packer relies on (sort orders, id ranges, token ids below `vocab_size`, poles, link direction `source < target`, link window) and collects `PackerError.Input { file, why }`. `vocab.blood` collects every token id from every lens shard in a first pass (a sorted, deduplicated `Vec<u32>`), then maps global to local ids by binary search, and reads texts from `vocab.arrow`. `tiers.blood` builds each chunk with the A3 `to_columns` functions and adds it to the `PackWriter` in the T5 order. `main.blood` parses arguments, runs `pack_dataset` inside `provide { std.sys.Host }`, writes the segments and manifest, prints the size table. Memory: process one block at a time for map and detail, with the link shards inside its window; keep only the vocabulary, postings and brightness arrays model-wide.
 
 Add the Python validator to the gate: in `scripts/check.sh`, after `blood test`, build the tiny pack with the packer (`blood run nx.packer.main -- specs/fixtures/dataset/tiny out/tiny-pack`) and run `uv run python -m nx_tools.validate_pack ../../out/tiny-pack` from `tools/py`.
 
@@ -2782,7 +2786,7 @@ Expected: exit 0; the catalog assertions (589,824 rows, 41,963 supported) pass; 
 - [ ] **Step 2: Validate**
 
 Run: `scripts/sandbox/run.sh 'cd tools/py && uv run python -m nx_tools.validate_dataset /data/datasets/qwen3.5-4b/bf16 && du -sh /data/datasets/qwen3.5-4b/bf16/{tables,arrays,mirror}'`
-Expected: no errors. Record sizes, row counts per table, number of links kept after the window filter, and wall time in `docs/results/B5.md`.
+Expected: no errors. Record sizes, row counts per table, number of links kept after the window filter, and wall time in `docs/results/B5.md`. The detail tier holds two 14-byte rows per link. If it comes out larger than the owner wants to host, C3 packs only the top N incoming rows per neuron and records N in the manifest's `params` (a spec change); keep both directions.
 
 - [ ] **Step 3: Commit the run log**
 
@@ -2830,20 +2834,35 @@ Scene rules:
 - One point per neuron of every `Ready` map layer at `world(layer, x / xy_scale, y / xy_scale)`; for blocks without a loaded map layer, one point per overview LOD cell at its centre, size class 2, brightness `lod_b`.
 - Colour: `Plain` mode maps `bright` through a 256-entry ramp (deep blue to warm white, fixed in `style.blood`); `Supported` mode draws neurons with flag bit 0 or 1 in the ramp and others at a quarter of their brightness. Neurons in `highlight` (recorded engine read) draw in amber at size class 2, scaled by value. Hovered and selected neurons draw white, size class 2. Search hits draw in green, size class 1.
 - Points over `budget` are thinned by a fixed per-neuron hash (`id * 2654435761 mod 2^32` below `budget / total * 2^32`, in an `@overflow(wrap)` function) so the same neurons stay visible frame to frame; selected, hovered, hit and highlighted neurons are always kept.
-- Lines: the selected neuron's links, from the detail block when loaded (all rows), else from the map tier `lnk`; colour by sign (positive teal, negative rose), intensity by absolute weight.
+- Lines: the selected neuron's links, from the detail block when loaded (all rows, both directions, no merge with `lnk`), else from the map tier `lnk`; colour by sign (positive teal, negative rose), intensity by absolute weight.
 - `ids[i]` is the neuron of point `i`, or `u32.MAX` for LOD cells.
 
 View layout (all drawn with `ui.View` from `pkg/ui` at v0.0.23; look up container, text, button and text-field names with `blood map --sig 'ui.View.*'` and the `tools/ui-preview` sources before writing, and record them in `docs/results/C1.md`):
 - Top bar: model picker (registry entries, `PickModel`), search field (`query_draft`; Enter sends `Search`), lens picker (manifest `lenses`), mode toggle (Plain, Supported), engine status (none, connecting, connected exact, connected with a mismatch mark listing the fields, blocked, failed; plus "recorded" when `synthetic`).
 - Centre: `MapSlot` filling the remaining space, with `on_input` (move to `Pointer`, wheel to `Wheel`, press-release without motion to `Click`) and `on_drag` (to `Drag`), or the stack-with-transparent-rect fallback if spike T6 Q4 or T7 Q4 said so.
 - Tooltip near the pointer while hovering: neuron label (`Descriptor.label`), both poles' top tokens for the current lens, each through `escape_token` and in quotes, with a "default lens" note when it falls back.
-- Right panel when a neuron is selected: label; per pole and per lens, ranked tokens with scores; stats with their names (`confidence_flag` shown as its enum string); links grouped by direction with target label and weight, each a button sending `FlyToNeuron` then `Select`; a "loading" row while the detail block is pending; a "failed to load" row if it failed.
+- Right panel when a neuron is selected: label; per pole and per lens, ranked tokens with scores; stats with their names (`confidence_flag` shown as its enum string; no more digits than f32 holds); links from the detail block only, grouped by `link_dir` with the other neuron's label and weight, each a button sending `FlyToNeuron` then `Select`; a "loading" row while the detail block is pending; a "failed to load" row if it failed.
 - Search results list under the bar: up to 50 hits with label, tier and matched token; a hit sends `FlyToNeuron` and `Select`.
 - HUD (toggle): frame time, points drawn, map chunks loaded of total, cache bytes, last `log` line.
 - Error phase: a centred message with the error text and the pack URL.
 - Fonts: use the font `ui` bundles at v0.0.23 if it is not Inter, Geist or Source Serif; otherwise self-host a less common open face and record which in `docs/results/C1.md`.
 
 `to_commands` maps: `Drag` to `Orbit { dyaw: dx * 0.005, dpitch: dy * 0.005 }`; `Wheel` to `Zoom { factor: exp(dy * 0.001) }`; `Pointer` to `PointerAt`; `Click` to `Select { id: s.hover }`; `PickModel { i }` to `OpenPack` with the entry's pack URL resolved against the registry URL.
+
+Input rules from the T7 laptop run (drag starts and ends arrived, no drag moves, no wheel):
+- Zoom must work without a wheel: `+` and `-` keys and two buttons in the top bar, each sending a fixed `Zoom` step. `+` and `-` typed into the search field do not zoom.
+- No held-key state: stock `pkg/ui` never emits KeyUp on Linux (upstream #3340). Each KeyDown, auto-repeat included, sends one `Orbit` or `Zoom` step. Check that a modifier does not stick after a shortcut in the search field.
+- `draw` wires drag according to Step 0.
+
+`specs/registry.md` (new): the `nx.registry` version 1 format that `parse_registry` reads. It is a public contract from M4.
+
+- [ ] **Step 0: Re-run the input spike before writing the views**
+
+Rebuild `apps/native/spike.blood` on Blood 0.0.24 (a one-off toolchain for this build; the workspace pin stays) with `on_input` also logging button down and up, and ask the owner to run it: "hold the button and move at least 200 px", with a mouse wheel and a two-finger touchpad scroll. Record the log in `docs/results/C1.md`.
+- If `on_drag` reports moves, use it.
+- If it reports none, derive `Drag` in `on_input` from button down, move and up, and do not use `on_drag` on native.
+- If down and up do not reach `on_input` either, put a transparent `v.rect` over the image to carry the handlers.
+- If the touchpad sends no wheel events, file it upstream (after the owner approves the text).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -2961,7 +2980,7 @@ Expected: PASS.
 - [ ] **Step 3: Commit**
 
 ```bash
-git add pkg/app/scene.blood pkg/app/scene_tests.blood pkg/app/registry.blood pkg/app/registry_tests.blood pkg/view specs/fixtures/registry
+git add pkg/app/scene.blood pkg/app/scene_tests.blood pkg/app/registry.blood pkg/app/registry_tests.blood pkg/view specs/fixtures/registry specs/registry.md
 git commit -s -m "feat(view): scene builder, registry, and the shared Blood UI"
 ```
 
@@ -3043,7 +3062,8 @@ git commit -s -m "feat(app): command JSON and fixed-step take replay"
 
 **Files:**
 - Create: `NOTICE`, `docs/results/C3.md`, `registry/registry.json`
-- Modify: `specs/pack-format.md` (add a "Registry" section with the format from C1)
+- Modify: `specs/pack-format.md`, `tools/py/nx_tools/pack_ref.py` if it needs it, and the packer: an optional manifest member `dataset` (`{"repo": str, "revision": str}`) naming the dataset revision the pack was built from. It is additive, so `min_reader` stays 1
+- Consumes `specs/registry.md` (written in C1)
 
 **Interfaces:**
 - Consumes: B1 packer, B5 dataset on the volume.
@@ -3066,7 +3086,7 @@ Write `registry/registry.json` with the real descriptor hash, copy it to `/data/
 - [ ] **Step 4: Commit**
 
 ```bash
-git add NOTICE registry specs/pack-format.md docs/results/C3.md replay/flythrough.json
+git add NOTICE registry specs/pack-format.md apps/packer docs/results/C3.md replay/flythrough.json
 git commit -s -m "data: Qwen3.5-4B app pack built and validated, registry and notices"
 ```
 
@@ -3085,8 +3105,8 @@ git commit -s -m "data: Qwen3.5-4B app pack built and validated, registry and no
 - Consumes: C1 (`draw`, `to_commands`, `Scene`, `build_scene`, `hover_at`), C2 (`parse_take`, `step_take`), B2 (`Platform`, `pump`, `update`, `Effects`), T7 spike (Runner loop, `replace_image`, `read_pixels`).
 - Produces: `nx-native [--pack DIR | --registry FILE] [--size WxH] [--hud] [--bench FRAMES] [--take FILE --out DIR [--frame-hashes FILE]]`.
   - Interactive: opens the window, loads the pack, runs the UI.
-  - `--bench N`: runs `replay/flythrough.json`'s camera path for N frames with all layers loaded first, prints p50, p95 and max for scene build, splat, upload and whole frame, and the point count.
-  - `--take FILE --out DIR`: headless; for each frame, settles I/O, renders the map with `nx.render` at the take size, and writes `DIR/f%05d.rgba` (raw RGBA8). With `--frame-hashes FILE`, writes one `frame sha256` line per frame instead of the images. Composited frames (UI included) through `read_pixels` when spike T7 Q2 passed, map-only otherwise; the result file says which.
+  - `--bench N`: runs `replay/flythrough.json`'s camera path for N frames with all layers loaded first, prints p50, p95 and max for scene build, splat, upload, UI draw, present and whole frame, each timed as its own phase, and the point count. The loop's idle wait is 0 while a frame is pending, so waiting is not counted as cost.
+  - `--take FILE --out DIR`: headless; for each frame, settles I/O, renders the map with `nx.render` at the take size, and writes `DIR/f%05d.rgba` (raw RGBA8). With `--frame-hashes FILE`, writes one `frame sha256` line per frame instead of the images. `--frame-hashes` always hashes the CPU map frame, never `read_pixels` (composited readback is exact at 720p only). The `.rgba` images may be composited (UI included) through `read_pixels`, for video; the result file says which.
 
 Native platform layer (`platform_native.blood`):
 ```blood
@@ -3108,7 +3128,15 @@ Remote packs on native: check whether `std` at v0.0.23 has an HTTP client (`bloo
 - If it has one: `Read` with an `http(s)://` URL uses it with a `Range` header and the same status and length rules as A6's bridge; verified chunks are written to `~/.cache/nx/<sha256>` and the native target sends `CacheGet` / `CachePut` / `CacheDelete` / `CacheList` against that directory, using the same `CacheIndex` policy (set `State.target` handling in B2 so cache requests go out when the pack URL is remote, on either target).
 - If it has none: native opens local packs; `docs/results/D1.md` records the gap with the API searched, and the owner question "fetch packs natively with a small Blood HTTP client over `std.net` TCP and TLS, or download packs with a CLI step" goes in the result file.
 
-Loop (`main.blood`), from the T7 spike: open the runner and window; each turn `r.next(mut st, shell, draw_fn, update_fn)` inside `provide { DiskPlatform }`; `update_fn` turns `ViewMsg` into commands with `to_commands`, applies them, runs `nx.app.update` for `Pump` and `Tick` messages, and schedules the next `Pump` and `Tick` with `cmds.after` from `Effects`. After each turn: if `state.rev` changed or the window size changed, `Resize` the state, `build_scene` with `POINT_BUDGET_NATIVE`, `render`, `replace_image`, `invalidate`; then, if the pointer moved, `hover_at`. The frame's size is the map slot's size in physical pixels, clamped by `Frame.resize`.
+Loop (`main.blood`), from the T7 spike: open the runner and window; each turn `r.next(mut st, shell, draw_fn, update_fn)` inside `provide { DiskPlatform }`; `update_fn` turns `ViewMsg` into commands with `to_commands`, applies them, runs `nx.app.update` for `Pump` and `Tick` messages, and schedules the next `Pump` and `Tick` with `cmds.after` from `Effects`. After each turn: if `state.rev` changed or the window size changed, `Resize` the state, `build_scene` with `POINT_BUDGET_NATIVE`, `render`, `replace_image`, `invalidate`; then, if the pointer moved, `hover_at`. The frame's size is the map slot's size in physical pixels, clamped by `Frame.resize` to 1280 x 720; a larger slot shows the upscaled image. Pointer coordinates are mapped from slot to frame pixels before `hover_at`.
+
+Build wrapper: until the Blood pin moves to 0.0.24 (which fixes the inline-asm refusal), keep `BLOOD_CC=/usr/local/bin/nx-cc`. The pin task removes the wrapper from `check.sh`, the Dockerfile and the test commands, and re-applies `web/vendor/ui-web.patch` to the 0.0.24 `ui.web` sources (it may no longer apply).
+
+- [ ] **Step 0: Check that `v.image` scales**
+
+Draw a 960 x 540 image in a 1280 x 720 slot and record in `docs/results/D1.md` whether it scales and with which filter. If it does not scale, a window larger than the render size is not usable: the fallback for the clamp and for the budget's lower resolution is a smaller window, and the result file says so.
+
+Frame budget: the whole frame at 16.6 ms, which leaves about 12 ms for scene build and splat after upload (1.6 ms p95) and the UI (unmeasured). Over budget: parallel bands first (E1 Step 1), then render at 960 x 540. 1080p stays clamped until the owner runs a binary again with its output captured to a file.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -3196,7 +3224,7 @@ The wasm `Model` is `{ app: nx.app.State, ui: nx.view.UiState, scene: nx.app.Sce
 
 `update` on web handles `Pump` without the `Platform` service: the outbox is drained by JS through `nx_take_requests`, and `Pump` only applies the inbox (B2's `update` already does this; `pump` is the native-only path).
 
-`web/main.js` changes from the spike: use A6's `takeRequests` and `deliverReplies` with `new Bridge({ cache: new CacheApiCache('nx-v1') })`; requests are taken every frame in a microtask queued from `onFrame` (allocating inside `onFrame` detaches the frame views) and replies delivered as they resolve; keep one outstanding batch per kind of work at most `MAP_CONCURRENCY` fetches, as queued by the app (JS does not reorder or drop requests). Blit as in T6. Pointer input reaches Blood through the `View.surface` handlers (or the T6 fallback).
+`web/main.js` changes from the spike: use A6's `takeRequests` and `deliverReplies` with `new Bridge({ cache: new CacheApiCache('nx-v1') })`; requests are taken every frame in a microtask queued from `onFrame` (allocating inside `onFrame` detaches the frame views) and replies delivered as they resolve; keep one outstanding batch per kind of work at most `MAP_CONCURRENCY` fetches, as queued by the app (JS does not reorder or drop requests). Blit as in T6. Pointer input reaches Blood through the `View.surface` handlers (or the T6 fallback). `#map` stays outside scroll containers and the page clips with `overflow: hidden`: the spike only ever saw a zero slot clip.
 
 `scripts/web-serve.sh`: caddy serves `out/web` at `/` and `/data/packs` at `/packs/`, with `Range` support (caddy's file server handles it) and `Cache-Control: no-cache` on `registry.json` and `manifest.json`.
 
@@ -3276,7 +3304,7 @@ git commit -s -m "feat(web): browser host on ui.web with the JS bridge, Cache AP
 
 - [ ] **Step 1: Measure against the frame budget**
 
-Native in the sandbox: `./nx-native --pack ... --bench 600 --size 1280x720`. Web: add `?bench=600` handling to `main.js` that times `nx_render` per frame with `performance.now()` over the flythrough camera path and prints p50 and p95; run it through Playwright. The budget is 16.5 ms per frame at 1280 x 720 on the owner's i7-1165G7 (spec section 9, *est.*); the sandbox's numbers stand in until the owner's laptop bench (D1 Step 4) comes back.
+Native in the sandbox: `./nx-native --pack ... --bench 600 --size 1280x720`. Web: add `?bench=600` handling to `main.js` that times `nx_render` per frame with `performance.now()` over the flythrough camera path and prints p50 and p95; run it through Playwright. The budget is 16.6 ms for the whole frame at 1280 x 720 on the owner's i7-1165G7 (spec section 9, *est.*); the sandbox's numbers stand in until the owner's laptop bench (D1 Step 4) comes back. Web numbers from the spike are canvas 2D, headless, 10,000 points, so also measure at `POINT_BUDGET_WEB` in a real Chrome on the laptop (the owner runs it).
 
 If native p95 in the sandbox is over 16.5 ms: parallelise the splat over bands with `std.tasks.par_for_chunks_mut` on the accumulator rows (each band owns its rows; the band lists are read-only), keep `render_bands` for tests, re-run `blood test pkg/render` (band invariance and the golden hash must still pass unchanged), and re-measure. If `par_for_chunks_mut`'s `from {}` capture rule refuses the closure, record the compiler message in `docs/results/E1.md` and use `std.tasks` spawn-and-join over band ranges instead (look up the names with `blood map --sig 'std.tasks.*'`). If web p95 is over budget at `POINT_BUDGET_WEB`, lower the web point budget in steps of 25,000 until it fits and record the value; the open WebGPU question in the spec (section 12) is the owner's to decide with these numbers.
 
