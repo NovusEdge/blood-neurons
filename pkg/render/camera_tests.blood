@@ -63,3 +63,12 @@ test "lerp reaches both ends and is continuous" (seed: u64, mut t: std.Tape) {
     assert close(before.pitch, after.pitch, 0.01)
     assert close(before.fov_deg, after.fov_deg, 0.01)
 }
+
+test "a pan slides the picture by its share of the view height at any distance" {
+    for distance in [3.0f32, 30.0] {
+        let c = Camera { distance, ..wide(0.6, 0.3) }
+        let shown = screen(c.pan(0.1, 0.05), c.target)
+        // The frame is 200 x 100: right and down by 10 and 5 pixels.
+        assert close(shown.0, 110.0, 0.01) && close(shown.1, 55.0, 0.01)
+    }
+}

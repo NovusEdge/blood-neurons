@@ -1,7 +1,8 @@
 namespace nx.render
 
-/// Parallel arrays, one entry per point. `size` is the kernel class 0, 1 or 2 (radius 1, 2
-/// or 3 pixels); larger values draw as 2.
+/// Parallel arrays, one entry per point. The kernel radius follows the point's depth; `size`
+/// 1 or 2 adds that many pixels to it (larger values count as 2). Class 0 points are also dimmed
+/// where they pile up and behind the camera's target, so that classes 1 and 2 stand out.
 pub struct Points { pos: Vec<Vec3> = [], color: Vec<Rgb> = [], size: Vec<u8> = [] }
 
 pub fn Points.clear(mut p: Points) {
@@ -22,8 +23,8 @@ pub struct Line { a: Vec3, b: Vec3, color: Rgb }
 pub const MAX_W: u32 = 1280u32  // 720p until 1080p is measured on the owner's laptop (D1)
 pub const MAX_H: u32 = 720u32
 
-// A kernel is at most 7 rows tall, so with bands of 8 rows or more it touches at most two.
-const MIN_BAND_ROWS: u64 = 8u64
+// A kernel is at most 17 rows tall, so with bands of 16 rows or more it touches at most two.
+const MIN_BAND_ROWS: u64 = 16u64
 const DEFAULT_BANDS: u32 = 12u32
 
 /// One rendered image (straight-alpha RGBA8) and the scratch that produced it.
@@ -39,6 +40,13 @@ pub struct Frame {
     priv screen_x: Vec<i32>,
     priv screen_y: Vec<i32>,
     priv depth: Vec<f32>,
+    priv radius: Vec<u8>,
+    /// Depth fade of each class 0 point, in 1/256.
+    priv fade: Vec<u16>,
+    /// Which TILE x TILE squares of the image hold a class 0 point.
+    priv tiles: Vec<u8>,
+    /// Colour scale of class 0 points, in 1/256.
+    priv dim: u16,
     priv projected: u64,
     priv band_start: Vec<u64>,
     priv band_points: Vec<u32>,
@@ -56,6 +64,10 @@ pub fn Frame.new() -> Frame {
         screen_x: [],
         screen_y: [],
         depth: [],
+        radius: [],
+        fade: [],
+        tiles: Vec.filled(tile_count(MAX_W, MAX_H), 0u8),
+        dim: 256u16,
         projected: 0u64,
         band_start: Vec.filled(max_bands + 1, 0u64),
         band_points: [],
@@ -85,6 +97,8 @@ pub fn Frame.reserve_points(mut f: Frame, n: u64) {
     f.screen_x = Vec.filled(n, 0i32)
     f.screen_y = Vec.filled(n, 0i32)
     f.depth = Vec.filled(n, -1.0f32)
+    f.radius = Vec.filled(n, 0u8)
+    f.fade = Vec.filled(n, 0u16)
     f.band_points = Vec.filled(n * 2, 0u32)
     f.projected = 0u64
 }

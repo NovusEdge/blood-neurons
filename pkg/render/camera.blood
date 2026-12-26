@@ -20,6 +20,50 @@ pub fn Camera.zoom(c: Camera, factor: f32) -> Camera {
     Camera { distance: std.f32.clamp(c.distance * factor, MIN_DISTANCE, MAX_DISTANCE), ..c }
 }
 
+/// Moves what is on screen `dx` view heights right and `dy` down, as far as it lies at the
+/// target's depth, so a pan feels the same at any zoom.
+pub fn Camera.pan(c: Camera, dx: f32, dy: f32) -> Camera {
+    let view = View.new(c, 1u32, 1u32)
+    // The height of the view at the target's depth, in world units.
+    let height = c.distance / view.focal
+    let right = -dx * height
+    let up = dy * height
+    let target = Vec3 {
+        x: c.target.x + view.right.x * right + view.up.x * up,
+        y: c.target.y + view.right.y * right + view.up.y * up,
+        z: c.target.z + view.right.z * right + view.up.z * up,
+    }
+    Camera { target, ..c }
+}
+
+const FRAME_MARGIN: f32 = 1.08
+// A pack of one point, or of points on one spot, would otherwise put the eye on top of it.
+const MIN_FRAMING_DISTANCE: f32 = 2.0
+
+/// `c` moved, without turning, so that every one of `points` is inside a view of width / height
+/// `aspect` and the outermost nearly touches its edge.
+pub fn Camera.framing(c: Camera, points: [Vec3], aspect: f32) -> Camera {
+    if points.len() == 0u64 { return c }
+    let low = points[0u64]
+    let high = points[0u64]
+    for p in points {
+        low = Vec3 { x: std.f32.min(low.x, p.x), y: std.f32.min(low.y, p.y), z: std.f32.min(low.z, p.z) }
+        high = Vec3 { x: std.f32.max(high.x, p.x), y: std.f32.max(high.y, p.y), z: std.f32.max(high.z, p.z) }
+    }
+    let target = Vec3 { x: 0.5 * (low.x + high.x), y: 0.5 * (low.y + high.y), z: 0.5 * (low.z + high.z) }
+    let view = View.new(Camera { target, ..c }, 1u32, 1u32)
+    let tan_v = 0.5 / view.focal
+    let distance = 0.0f32
+    for p in points {
+        let d = p.sub(target)
+        let across = std.f32.abs(d.dot(view.right)) / (tan_v * aspect)
+        let upward = std.f32.abs(d.dot(view.up)) / tan_v
+        distance = std.f32.max(distance, std.f32.max(across, upward) - d.dot(view.forward))
+    }
+    let distance = std.f32.clamp(distance * FRAME_MARGIN, MIN_FRAMING_DISTANCE, MAX_DISTANCE)
+    Camera { target, distance, ..c }
+}
+
 // Not a + (b - a) * t: that form misses `b` at t = 1 by rounding, so a spring never settles.
 fn mix(a: f32, b: f32, t: f32) -> f32 { a * (1.0 - t) + b * t }
 

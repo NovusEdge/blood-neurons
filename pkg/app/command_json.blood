@@ -30,6 +30,11 @@ pub fn command_to_json(c: Command) -> std.json.Value {
             fields.float("factor", factor)
             "Zoom"
         }
+        .Pan { dx, dy } => {
+            fields.float("dx", dx)
+            fields.float("dy", dy)
+            "Pan"
+        }
         .FlyToLayer { layer } => {
             fields.uint("layer", layer)
             "FlyToLayer"
@@ -101,6 +106,10 @@ pub fn command_from_json(v: std.json.Value) -> Command fails { CommandJsonError 
         "Zoom" => {
             only(body, name, ["factor"])?
             Command.Zoom { factor: float_at(body, name, "factor")? }
+        }
+        "Pan" => {
+            only(body, name, ["dx", "dy"])?
+            Command.Pan { dx: float_at(body, name, "dx")?, dy: float_at(body, name, "dy")? }
         }
         "FlyToLayer" => {
             only(body, name, ["layer"])?

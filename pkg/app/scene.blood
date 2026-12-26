@@ -105,7 +105,7 @@ fn add_cells(mut sc: Scene, s: State, scale: f32) {
         let b = o.lod_range[c].to_u64()
         if s.maps[b].is_some() { continue }
         let at = world(s.blocks[b].layer, o.lod_x[c].to_f32() / scale, o.lod_y[c].to_f32() / scale)
-        sc.pts.push(at, ramp(o.lod_b[c]), 2u8)
+        sc.pts.push(at, ramp(o.lod_b[c]), 0u8)
         sc.ids.push(NO_NEURON)
     }
 }

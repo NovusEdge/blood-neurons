@@ -4,7 +4,8 @@ namespace nx.app
 // nx.view depends on this package.
 
 /// Brightness 0 and 255 of the ramp; the 254 steps between are linear.
-pub const RAMP_LOW: nx.render.Rgb = nx.render.Rgb { r: 22u8, g: 34u8, b: 110u8 }
+// The low end is what every neuron of a weight-only pack is drawn in, so it has to read on black.
+pub const RAMP_LOW: nx.render.Rgb = nx.render.Rgb { r: 70u8, g: 116u8, b: 204u8 }
 pub const RAMP_HIGH: nx.render.Rgb = nx.render.Rgb { r: 255u8, g: 238u8, b: 208u8 }
 
 pub const AMBER: nx.render.Rgb = nx.render.Rgb { r: 255u8, g: 176u8, b: 0u8 }

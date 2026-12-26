@@ -1,6 +1,6 @@
 namespace nx.render
 
-pub const GOLDEN_320: str = "c90af59722b66d0bfb64af8274b9c42cc0ba9167e8e8c192d022a7cd5e6b33a7"
+pub const GOLDEN_320: str = "658c5d56f301dd9b2845a885d14f2bdb41b3b0f8d1f0931b2f616e1e7e13cb0b"
 
 // The LCG relies on wrapping multiplication; Blood traps on overflow without this.
 @overflow(wrap)
@@ -109,13 +109,14 @@ test "a pile of points saturates at white" {
 }
 
 // The sums one point leaves in a `width` by `height` band whose top is image row `first_row`.
-fn splat_one(width: u64, height: u64, first_row: u64, x: i32, y: i32, size: u8, kernels: [u16]) -> Vec<u16> {
+fn splat_one(width: u64, height: u64, first_row: u64, x: i32, y: i32, radius: u8, kernels: [u16]) -> Vec<u16> {
     let rows: Vec<u16> = Vec.filled(width * height * 4, 0u16)
     let ids: Vec<u32> = [0u32]
     let screen_x: Vec<i32> = [x]
     let screen_y: Vec<i32> = [y]
     let pts = Points {}
-    pts.push(Vec3 { x: 0.0, y: 0.0, z: 0.0 }, Rgb { r: 255u8, g: 128u8, b: 1u8 }, size)
+    let radii: Vec<u8> = [radius]
+    pts.push(Vec3 { x: 0.0, y: 0.0, z: 0.0 }, Rgb { r: 255u8, g: 128u8, b: 1u8 }, 0u8)
     splat_band(
         mut rows.view_of_mut(),
         width,
@@ -123,6 +124,9 @@ fn splat_one(width: u64, height: u64, first_row: u64, x: i32, y: i32, size: u8, 
         ids.view_of(),
         screen_x.view_of(),
         screen_y.view_of(),
+        radii.view_of(),
+        [256u16],
+        256u16,
         pts,
         kernels,
     )
@@ -134,11 +138,11 @@ fn splat_one(width: u64, height: u64, first_row: u64, x: i32, y: i32, size: u8, 
 test "a clipped kernel is a window of the unclipped one" {
     let kernels = kernel_table()
     // Quarter pixels: every column that touches a 12 wide image, and both band edges.
-    for size in 0..3u8 {
+    for radius in [1u8, 2u8, 3u8, 4u8, 6u8, 8u8] {
         for x in -16..64i32 {
             for y in [1i32, 14i32, 17i32, 30i32, 47i32, 50i32] {
-                let cut = splat_one(12u64, 8u64, 4u64, x, y, size, kernels.view_of())
-                let whole = splat_one(40u64, 24u64, 0u64, x + 48, y, size, kernels.view_of())
+                let cut = splat_one(12u64, 8u64, 4u64, x, y, radius, kernels.view_of())
+                let whole = splat_one(40u64, 24u64, 0u64, x + 48, y, radius, kernels.view_of())
                 for row in 0..8u64 {
                     for at in 0..48u64 {
                         assert cut[row * 48 + at] == whole[(row + 4) * 160 + 48 + at]
@@ -152,9 +156,10 @@ test "a clipped kernel is a window of the unclipped one" {
 test "sums past 16 bits stay white" {
     let f = frame(17u32, 17u32)
     let p = Points {}
-    // 258 full hits are just past 65,535, where a wrapping sum would read dim again.
+    // 258 full hits are just past 65,535, where a wrapping sum would read dim again. Class 1,
+    // which is never dimmed.
     for _ in 0..258u64 {
-        p.push(Vec3 { x: 0.0, y: 0.0, z: 0.0 }, Rgb { r: 255u8, g: 255u8, b: 255u8 }, 0u8)
+        p.push(Vec3 { x: 0.0, y: 0.0, z: 0.0 }, Rgb { r: 255u8, g: 255u8, b: 255u8 }, 1u8)
     }
     let line = Line {
         a: at_pixel(f, 2.5, 8.5),
@@ -254,4 +259,63 @@ test "warm frames allocate nothing" {
     warm_render(mut f, pts)
     warm_render(mut f, pts)
     assert std.perf.heap_allocs() == before
+}
+
+// Pixels of `f` with any channel at `level` or above.
+fn lit(f: Frame, level: u8) -> u64 {
+    let n = 0u64
+    for i in 0..f.rgba.len() / 4 {
+        if f.rgba[i * 4] >= level || f.rgba[i * 4 + 1] >= level || f.rgba[i * 4 + 2] >= level { n += 1u64 }
+    }
+    n
+}
+
+test "a point is a dot when far, grows when near and stops growing" {
+    let p = Points {}
+    p.push(Vec3 { x: 0.0, y: 0.0, z: 0.0 }, Rgb { r: 255u8, g: 255u8, b: 255u8 }, 0u8)
+    let areas: Vec<u64> = []
+    for distance in [400.0f32, 4.5, 1.5, 0.2] {
+        let f = frame(200u32, 200u32)
+        render(mut f, Camera { distance, ..front() }, p, [])
+        areas.push(lit(f, 64u8))
+    }
+    // 5 x 5 less its corners is about the least that reads as a dot and not a speck.
+    assert areas[0] >= 13u64
+    assert areas[1] > areas[0] && areas[2] > areas[1]
+    assert areas[3] == areas[2]
+}
+
+test "a dense sheet keeps its shade instead of turning white" {
+    let f = frame(160u32, 90u32)
+    let p = Points {}
+    // 200 x 100 points over the whole view, about 2 per pixel.
+    for row in 0..100u64 {
+        for column in 0..200u64 {
+            let at = at_pixel(f, column.to_f32() * 0.8, row.to_f32() * 0.9)
+            p.push(at, Rgb { r: 90u8, g: 140u8, b: 220u8 }, 0u8)
+        }
+    }
+    render(mut f, front(), p, [])
+    let (r, g, b, _) = pixel(f, 80u64, 45u64)
+    assert r > 40u8 && r < 200u8
+    assert b > r && g > r
+}
+
+test "framing puts every point in view and fills it" (seed: u64, mut t: std.Tape) {
+    let pts = cloud(40u64, seed)
+    let w = 200u32 + t.pick(400u64).to_u32()
+    let h = 200u32
+    let start = Camera { yaw: 0.6, pitch: 0.3, ..front() }
+    let c = start.framing(pts.pos.view_of(), w.to_f32() / h.to_f32())
+    let view = View.new(c, w, h)
+    let reach = 0.0f32
+    for p in pts.pos {
+        let (x, y) = view.to_screen(view.to_camera(p))
+        assert x >= 0.0 && x <= w.to_f32() && y >= 0.0 && y <= h.to_f32()
+        let across = std.f32.abs(x - view.center_x) / view.center_x
+        let upward = std.f32.abs(y - view.center_y) / view.center_y
+        reach = std.f32.max(reach, std.f32.max(across, upward))
+    }
+    assert reach > 0.8
+    assert c.yaw == start.yaw && c.pitch == start.pitch
 }

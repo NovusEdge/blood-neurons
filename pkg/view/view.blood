@@ -3,6 +3,8 @@ namespace nx.view
 /// One wheel notch in points, as the owner's laptop reports it.
 const NOTCH_POINTS: f32 = 36.0
 const RADIANS_PER_POINT: f32 = 0.005
+/// What one arrow key press pans, in view heights.
+const PAN_STEP: f32 = 0.08
 
 @derive(Copy)
 pub enum MapSlot {
@@ -16,7 +18,8 @@ pub enum MapSlot {
 pub enum ViewMsg {
     Cmd { c: nx.app.Command }
     Pointer { x: f32, y: f32 }
-    DragStart { x: f32, y: f32 }
+    /// `height` is the map's, which turns a drag in points into a pan in view heights.
+    DragStart { x: f32, y: f32, height: f32 }
     Drag { x: f32, y: f32 }
     Wheel { dy: f32 }
     Click
@@ -26,6 +29,12 @@ pub enum ViewMsg {
     /// The search field's text changed.
     Draft { text: str }
     ToggleHud
+    /// Whether a left drag pans or orbits.
+    TogglePan
+    /// Fly to the selected neuron, or home when there is none.
+    Recentre
+    /// Swallows a key.
+    Nothing
 }
 
 pub struct UiState {
@@ -38,6 +47,8 @@ pub struct UiState {
     /// Points in the last scene, which the host sets for the HUD.
     points: u64 = 0u64,
     drag_last: Option<(f32, f32)> = .None,
+    drag_height: f32 = 0.0,
+    pan_mode: bool = false,
 }
 
 /// Where the map sits in a `vw` by `vh` window. The host renders a frame of this size.
@@ -54,10 +65,20 @@ pub fn to_commands(s: nx.app.State, u: UiState, m: ViewMsg) -> Vec<nx.app.Comman
         .Pointer { x, y } => out.push(.PointerAt { x, y }),
         .Drag { x, y } => {
             if u.drag_last is .Some(last) {
-                out.push(.Orbit {
-                    dyaw: (x - last.0) * RADIANS_PER_POINT,
-                    dpitch: (y - last.1) * RADIANS_PER_POINT,
-                })
+                if !u.pan_mode {
+                    out.push(.Orbit {
+                        dyaw: (x - last.0) * RADIANS_PER_POINT,
+                        dpitch: (y - last.1) * RADIANS_PER_POINT,
+                    })
+                } else if u.drag_height > 0.0 {
+                    out.push(.Pan { dx: (x - last.0) / u.drag_height, dy: (y - last.1) / u.drag_height })
+                }
+            }
+        }
+        .Recentre => {
+            match s.selected {
+                .Some(id) => out.push(.FlyToNeuron { id }),
+                .None => out.push(.Home),
             }
         }
         .Wheel { dy } => out.push(.Zoom { factor: std.f32.exp(dy * nx.app.ZOOM_PER_POINT) }),
@@ -72,7 +93,7 @@ pub fn to_commands(s: nx.app.State, u: UiState, m: ViewMsg) -> Vec<nx.app.Comman
             out.push(.FlyToNeuron { id })
             out.push(.Select { id: .Some(id) })
         }
-        .DragStart { .. } | .Draft { .. } | .ToggleHud => {},
+        .DragStart { .. } | .Draft { .. } | .ToggleHud | .TogglePan | .Nothing => {},
     }
     out
 }
@@ -80,10 +101,16 @@ pub fn to_commands(s: nx.app.State, u: UiState, m: ViewMsg) -> Vec<nx.app.Comman
 /// Every host calls this after `to_commands`, for the state that is the UI's own.
 pub fn track(mut u: UiState, m: ViewMsg) {
     match m {
-        .DragStart { x, y } | .Drag { x, y } => u.drag_last = .Some((x, y)),
+        .DragStart { x, y, height } => {
+            u.drag_last = .Some((x, y))
+            u.drag_height = height
+        }
+        .Drag { x, y } => u.drag_last = .Some((x, y)),
+        .TogglePan => u.pan_mode = !u.pan_mode,
         .Draft { text } => u.query_draft = text.clone(),
         .ToggleHud => u.hud = !u.hud,
-        .Cmd { .. } | .Pointer { .. } | .Wheel { .. } | .Click | .PickModel { .. } | .PickNeuron { .. } => {},
+        .Cmd { .. } | .Pointer { .. } | .Wheel { .. } | .Click | .PickModel { .. } | .PickNeuron { .. }
+        | .Recentre | .Nothing => {},
     }
 }
 
@@ -112,6 +139,15 @@ pub fn draw(s: nx.app.State, u: UiState, map: MapSlot, mut v: ui.View<ViewMsg>) 
     // A US layout types '+' with Shift held.
     v.key(.Char { ch: '+' }, ui.Mods { shift: true }, .Cmd { c: zoom_step(true) })
     v.key(.Char { ch: '-' }, ui.Mods {}, .Cmd { c: zoom_step(false) })
+    // An arrow moves the camera its way, so the map slides the other way.
+    v.key(.Left, ui.Mods {}, .Cmd { c: nx.app.Command.Pan { dx: PAN_STEP, dy: 0.0 } })
+    v.key(.Right, ui.Mods {}, .Cmd { c: nx.app.Command.Pan { dx: -PAN_STEP, dy: 0.0 } })
+    v.key(.Up, ui.Mods {}, .Cmd { c: nx.app.Command.Pan { dx: 0.0, dy: PAN_STEP } })
+    v.key(.Down, ui.Mods {}, .Cmd { c: nx.app.Command.Pan { dx: 0.0, dy: -PAN_STEP } })
+    v.key(.Char { ch: 'p' }, ui.Mods {}, .TogglePan)
+    v.key(.Char { ch: 'P' }, ui.Mods { shift: true }, .TogglePan)
+    v.key(.Char { ch: 'f' }, ui.Mods {}, .Recentre)
+    v.key(.Char { ch: 'F' }, ui.Mods { shift: true }, .Recentre)
 
     let window = v.vp()
     v.col("app", ui.Box { w: .Fill, h: .Fill }, |mut v| {
@@ -159,7 +195,7 @@ priv fn draw_map(map: MapSlot, area: ui.Rect, mut v: ui.View<ViewMsg>) {
         let x = e.x - e.rect.x
         let y = e.y - e.rect.y
         match e.kind {
-            .Start => .Some(.DragStart { x, y }),
+            .Start => .Some(.DragStart { x, y, height: e.rect.h }),
             .Move => .Some(.Drag { x, y }),
             .End => {
                 let is_click = std.f32.abs(e.dx) <= nx.app.CLICK_SLOP && std.f32.abs(e.dy) <= nx.app.CLICK_SLOP
