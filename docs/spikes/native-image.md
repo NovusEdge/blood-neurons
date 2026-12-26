@@ -30,6 +30,5 @@ The Linux backend creates a new texture and bind group on every upload (`ui_gpu_
 
 - **`Runner.next` blocks after presenting.** It polls for events for up to `idle_wait_ms`, 60 s by default (headless returned after about 2 s), and `invalidate` before the call does not shorten that. The spike sets `set_idle_wait_ms(16)` for a live window and 0 headless.
 - **Headless needs `BackingScale.Scale1x`** for `read_pixels` to be `w * h * 4` bytes; the default is 2x.
-- **`ui` as a `source: .Blood` dep does not compile on Linux as shipped.** Blood builds an external package's C with `-fno-gnu-inline-asm`, and `pkg/ui/linux` records its libraries with `__asm__`. `scripts/native-cc.sh` (used as `BLOOD_CC`) flips that one flag. In-tree builds such as `ui.smoke` are not affected, so this looks like an upstream bug.
-- **Headers must be in a system directory.** Blood refuses an external package's include from `/opt/wgpu-native`. `scripts/native-build.sh` installs headers and library under `/usr/local` when neither `/usr` nor `/usr/local` has them.
-- **Tests that link `ui` need the same wrapper**, so `blood test` in `scripts/check.sh` would fail on them. The pure functions and their tests live in `apps/frame` (`nx.frame`), which has no `ui` dep.
+- **`ui` as a `source: .Blood` dep needs no compiler wrapper from Blood 0.0.24.** 0.0.23 failed on inline asm in `pkg/ui/linux` (upstream #6534); the measurements above were taken on 0.0.23 with a wrapper.
+- **Headers must be in a system directory.** Blood refuses an external package's include from `/opt/wgpu-native`, so the sandbox image installs headers and library under `/usr/local`.

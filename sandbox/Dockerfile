@@ -14,9 +14,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && ln -sf /usr/bin/clang-19 /usr/local/bin/clang && ln -sf /usr/bin/wasm-ld-19 /usr/local/bin/wasm-ld \
     && rm -rf /var/lib/apt/lists/*
 
-# Blood 0.0.23, manual archive install from skills/blood/SKILL.md.
-ENV BLOOD_URL=https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz
-ENV BLOOD_SHA256=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+# Blood 0.0.24, manual archive install from skills/blood/SKILL.md.
+ENV BLOOD_URL=https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-linux-x86_64.tar.gz
+ENV BLOOD_SHA256=e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
 RUN set -eu; cd /tmp; curl -fsSL "$BLOOD_URL" -o a.tgz; echo "$BLOOD_SHA256  a.tgz" | sha256sum -c -; \
     mkdir -p /opt/blood; tar -xzf a.tgz -C /opt/blood; \
     test -x /opt/blood/blood && test -s /opt/blood/std-store/sysroot.k2; rm a.tgz
@@ -48,6 +48,5 @@ ENV XDG_RUNTIME_DIR=/tmp
 # `sh -l` resets PATH from /etc/profile.
 RUN printf 'export PATH=/opt/blood:$PATH\n' > /etc/profile.d/blood.sh
 COPY wgpu-cc /usr/local/bin/wgpu-cc
-COPY native-cc.sh /usr/local/bin/nx-cc
-RUN chmod +x /usr/local/bin/wgpu-cc /usr/local/bin/nx-cc && mkdir -p /work
+RUN chmod +x /usr/local/bin/wgpu-cc && mkdir -p /work
 WORKDIR /work

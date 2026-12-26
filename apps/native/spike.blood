@@ -1,10 +1,12 @@
 /// Spike: a CPU buffer uploaded with `Window.replace_image` every turn and shown by `v.image`.
-/// `--frames N` (600), `--size WxH` (1280x720), `--headless-out PATH`, `--inject`.
+/// `--frames N` (600), `--size WxH` (1280x720), `--headless-out PATH`, `--inject`, `--raw`.
 namespace nx.native
 
 @derive(Copy)
 pub enum Msg {
     Moved { x: f32, y: f32 }
+    Down { x: f32, y: f32 }
+    Up { x: f32, y: f32 }
     Wheel { x: f32, y: f32, dx: f32, dy: f32 }
     Drag { kind: ui.DragKind, x: f32, y: f32 }
 }
@@ -13,15 +15,22 @@ pub struct Spike {
     pub image: ui.ImageId
     pub size: nx.frame.FrameSize
     pub moves: u64
+    /// `--raw`: take `Down` in `on_input` and attach no `on_drag`.
+    pub raw: bool
+    pub held: bool
+    pub held_moves: u64
+    pub downs: u64
+    pub ups: u64
     pub wheels: u64
     pub drag_starts: u64
     pub drag_moves: u64
     pub drag_ends: u64
-    /// One line per wheel and drag start or end, capped at `LOG_CAP`.
+    /// One line per down, up, wheel and drag start or end, capped at `LOG_CAP`.
     pub log: Vec<str>
 }
 
-const LOG_CAP: u64 = 40u64
+/// A trackpad scroll sends dozens of wheel events, which must not push later drags out of the log.
+const LOG_CAP: u64 = 400u64
 
 priv fn note(mut s: nx.native.Spike, move line: str) {
     if s.log.len() < LOG_CAP { s.log.push(line) }
@@ -29,7 +38,20 @@ priv fn note(mut s: nx.native.Spike, move line: str) {
 
 priv fn update(mut s: nx.native.Spike, move msg: nx.native.Msg, mut cmds: ui.Cmds<nx.native.Msg>) {
     match msg {
-        .Moved { .. } => { s.moves += 1u64 }
+        .Moved { .. } => {
+            s.moves += 1u64
+            if s.held { s.held_moves += 1u64 }
+        }
+        .Down { x, y } => {
+            s.downs += 1u64
+            s.held = true
+            note(mut s, "down at ${x},${y}")
+        }
+        .Up { x, y } => {
+            s.ups += 1u64
+            s.held = false
+            note(mut s, "up at ${x},${y}")
+        }
         .Wheel { x, y, dx, dy } => {
             s.wheels += 1u64
             note(mut s, "wheel at ${x},${y} delta ${dx},${dy}")
@@ -57,14 +79,25 @@ priv fn shell(s: nx.native.Spike, mut sh: ui.app.Shell<ui.app.Main, nx.native.Ms
 
 priv fn draw(_id: ui.app.Main, s: nx.native.Spike, mut v: ui.View<nx.native.Msg>) {
     v.image("map", ui.Size { w: s.size.w.to_f32(), h: s.size.h.to_f32() }, s.image)
+    // A `Down` that `on_input` consumes captures the pointer and `on_drag` never starts, so the two
+    // cannot be observed in one run.
+    let raw = s.raw
     v.on_input(|move e| {
         match e.kind {
             .Move => ui.Reply<nx.native.Msg>.Send(nx.native.Msg.Moved { x: e.x, y: e.y }),
+            .Down { .. } => if raw {
+                ui.Reply<nx.native.Msg>.Send(nx.native.Msg.Down { x: e.x, y: e.y })
+            } else {
+                ui.Reply<nx.native.Msg>.Pass
+            },
+            .Up { .. } => ui.Reply<nx.native.Msg>.Send(nx.native.Msg.Up { x: e.x, y: e.y }),
             .Wheel { dx, dy, .. } => ui.Reply<nx.native.Msg>.Send(nx.native.Msg.Wheel { x: e.x, y: e.y, dx, dy }),
             _ => ui.Reply<nx.native.Msg>.Pass,
         }
     })
-    v.on_drag(|e| Option<nx.native.Msg>.Some { value: nx.native.Msg.Drag { kind: e.kind, x: e.x, y: e.y } })
+    if !raw {
+        v.on_drag(|e| Option<nx.native.Msg>.Some { value: nx.native.Msg.Drag { kind: e.kind, x: e.x, y: e.y } })
+    }
 }
 
 priv struct Options {
@@ -72,6 +105,7 @@ priv struct Options {
     size: nx.frame.FrameSize
     headless_out: Option<str>
     inject: bool
+    raw: bool
 }
 
 priv fn parse_options(args: Vec<str>) -> Option<nx.native.Options> {
@@ -80,12 +114,18 @@ priv fn parse_options(args: Vec<str>) -> Option<nx.native.Options> {
         size: nx.frame.FrameSize { w: 1280u64, h: 720u64 },
         headless_out: Option<str>.None,
         inject: false,
+        raw: false,
     }
     let i: u64 = 0u64
     while i < args.len() {
         let flag = args[i]
         if flag == "--inject" {
             o.inject = true
+            i += 1u64
+            continue
+        }
+        if flag == "--raw" {
+            o.raw = true
             i += 1u64
             continue
         }
@@ -153,6 +193,11 @@ priv fn run(o: nx.native.Options) -> u8 needs { ui.WindowHost, std.sys.Stdio, st
         image: ui.ImageId.none(),
         size,
         moves: 0u64,
+        raw: o.raw,
+        held: false,
+        held_moves: 0u64,
+        downs: 0u64,
+        ups: 0u64,
         wheels: 0u64,
         drag_starts: 0u64,
         drag_moves: 0u64,
@@ -198,7 +243,7 @@ priv fn run(o: nx.native.Options) -> u8 needs { ui.WindowHost, std.sys.Stdio, st
     std.sys.Stdio.eprintln("size ${size.w}x${size.h}, frames ${frame}")
     std.sys.Stdio.eprintln("replace_image us: p50 ${percentile(upload_ns, 50u64) / 1000u64} p95 ${percentile(upload_ns, 95u64) / 1000u64} max ${percentile(upload_ns, 100u64) / 1000u64}")
     std.sys.Stdio.eprintln("turn (draw, present, poll) us: p50 ${percentile(turn_ns, 50u64) / 1000u64} p95 ${percentile(turn_ns, 95u64) / 1000u64}")
-    std.sys.Stdio.eprintln("events: moves ${state.moves}, wheels ${state.wheels}, drag starts ${state.drag_starts}, drag moves ${state.drag_moves}, drag ends ${state.drag_ends}")
+    std.sys.Stdio.eprintln("events: moves ${state.moves}, moves while held ${state.held_moves}, downs ${state.downs}, ups ${state.ups}, wheels ${state.wheels}, drag starts ${state.drag_starts}, drag moves ${state.drag_moves}, drag ends ${state.drag_ends}")
     for i in 0u64..state.log.len() { std.sys.Stdio.eprintln("  ${state.log[i]}") }
 
     if o.headless_out is .Some(path) {
@@ -244,7 +289,7 @@ priv fn run(o: nx.native.Options) -> u8 needs { ui.WindowHost, std.sys.Stdio, st
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs } {
         let .Some(o) = parse_options(std.os.args()) else {
-            std.sys.Stdio.eprintln("usage: nx-spike [--frames N] [--size WxH] [--headless-out PATH] [--inject]")
+            std.sys.Stdio.eprintln("usage: nx-spike [--frames N] [--size WxH] [--headless-out PATH] [--inject] [--raw]")
             return 1u8
         }
         run(o)
