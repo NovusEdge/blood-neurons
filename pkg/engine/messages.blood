@@ -1,0 +1,282 @@
+namespace nx.engine
+
+/// `Decode`: a message breaks specs/engine-api.md. `Remote`: the engine answered with an error.
+@derive(Show)
+pub enum EngineError {
+    Decode { why: str }
+    Remote { code: str, message: str }
+    NotRecorded
+    BadRecording { why: str }
+}
+
+pub struct Hello {
+    descriptor: nx.formats.Descriptor,
+    descriptor_hash: str,
+    engine_name: str,
+    engine_commit: str,
+    sites: Vec<str>,
+    ops: Vec<str>,
+    reducers: Vec<str>,
+    max_batch: u64,
+    max_capture_bytes: u64,
+}
+
+/// `neurons` and `values` hold `positions * k` items, one row of `k` per position.
+pub struct TopK {
+    tokens: Vec<u32>,
+    positions: u64,
+    k: u64,
+    neurons: Vec<u32>,
+    values: Vec<f32>,
+}
+
+// Requests write their keys in sorted order, so the bytes match the Python recorder's.
+pub fn hello_request(id: u64) -> Vec<u8> {
+    let w = msgpack.Writer.new()
+    w.write_map_len(3u32)
+    write_text(mut w, "id")
+    w.write_uint64(id)
+    write_text(mut w, "op")
+    write_text(mut w, "hello")
+    write_text(mut w, "v")
+    w.write_uint64(1u64)
+    w.finish()
+}
+
+/// A `topk` read of `site` over all layers, groups, neurons and positions of `text`.
+pub fn read_topk_request(id: u64, site: str, k: u64, text: str) -> Vec<u8> {
+    let w = msgpack.Writer.new()
+    w.write_map_len(7u32)
+    write_text(mut w, "id")
+    w.write_uint64(id)
+    write_text(mut w, "op")
+    write_text(mut w, "read")
+    write_text(mut w, "prompt")
+    w.write_map_len(1u32)
+    write_text(mut w, "text")
+    write_text(mut w, text)
+    write_text(mut w, "reducer")
+    w.write_map_len(2u32)
+    write_text(mut w, "k")
+    w.write_uint64(k)
+    write_text(mut w, "kind")
+    write_text(mut w, "topk")
+    write_text(mut w, "selector")
+    w.write_map_len(4u32)
+    write_text(mut w, "groups")
+    w.write_nil()
+    write_text(mut w, "layers")
+    w.write_nil()
+    write_text(mut w, "neurons")
+    w.write_nil()
+    write_text(mut w, "positions")
+    write_text(mut w, "all")
+    write_text(mut w, "site")
+    write_text(mut w, site)
+    write_text(mut w, "v")
+    w.write_uint64(1u64)
+    w.finish()
+}
+
+// Unlike `write_str` this cannot fail; a string of 4 GiB or more traps in `to_u32`.
+fn write_text(mut w: msgpack.Writer, s: view str) {
+    w.write_str_header(s.len().to_u32())
+    w.write_raw_bytes(std.bytes.of_str(s))
+}
+
+pub fn response_id(b: [u8]) -> u64 fails { EngineError } {
+    uint_of(decode_message(b)?, "id")?
+}
+
+pub fn decode_hello(b: [u8]) -> Hello fails { EngineError } {
+    let result = result_of(b)?
+    let engine = field(result, "engine")?
+    let limits = field(result, "limits")?
+    let announced = str_of(result, "descriptor_hash")?
+    let json = to_json(field(result, "descriptor")?)?
+    let descriptor = read_descriptor(json, announced)?
+    Hello {
+        descriptor,
+        descriptor_hash: announced,
+        engine_name: str_of(engine, "name")?,
+        engine_commit: str_of(engine, "commit")?,
+        sites: strs_of(result, "sites")?,
+        ops: strs_of(result, "ops")?,
+        reducers: strs_of(result, "reducers")?,
+        max_batch: uint_of(limits, "max_batch")?,
+        max_capture_bytes: uint_of(limits, "max_capture_bytes")?,
+    }
+}
+
+// specs/engine-api.md 5.1: the computed hash, `descriptor_hash` and `meta.hash` must all agree.
+fn read_descriptor(json: std.json.Value, announced: str) -> nx.formats.Descriptor fails { EngineError } {
+    let computed = match try nx.formats.descriptor_hash(json) {
+        .Ok(hash) => hash,
+        .Err(e) => fail EngineError.Decode { why: "descriptor: $e" },
+    }
+    let descriptor = match try nx.formats.parse_descriptor(json) {
+        .Ok(d) => d,
+        .Err(e) => fail EngineError.Decode { why: "descriptor: $e" },
+    }
+    if computed != announced || descriptor.hash != announced {
+        fail EngineError.Decode { why: "descriptor hash mismatch" }
+    }
+    descriptor
+}
+
+pub fn decode_topk(b: [u8]) -> TopK fails { EngineError } {
+    let result = result_of(b)?
+    let tokens: Vec<u32> = Vec.new()
+    for item in array_of(result, "tokens")? {
+        let .Some(n) = item.as_u64() else { fail EngineError.Decode { why: "tokens: not an integer" } }
+        if n > 0xffff_ffffu64 { fail EngineError.Decode { why: "tokens: above u32" } }
+        tokens.push(n.to_u32())
+    }
+    let neurons = tensor_of(result, "neurons", "u32")?
+    let values = tensor_of(result, "values", "f32")?
+    let positions = tokens.len()
+    if neurons.rows != positions || values.rows != positions || neurons.columns != values.columns {
+        fail EngineError.Decode { why: "neurons and values must both be [tokens, k]" }
+    }
+    let ids: Vec<u32> = Vec.new()
+    let scores: Vec<f32> = Vec.new()
+    try {
+        for i in 0..neurons.data.len() / 4u64 {
+            ids.push(nx.formats.read_u32(neurons.data.view_of(), i * 4u64)?)
+            scores.push(nx.formats.read_f32(values.data.view_of(), i * 4u64)?)
+        }
+    } catch {
+        nx.formats.Truncated { .. } => fail EngineError.Decode { why: "tensor data is short" },
+    }
+    TopK { tokens, positions, k: neurons.columns, neurons: ids, values: scores }
+}
+
+/// A rank 2 tensor whose `data` length is already checked against its shape. Both element types
+/// read here are 4 bytes wide.
+struct Matrix { rows: u64, columns: u64, data: Vec<u8> }
+
+fn tensor_of(result: msgpack.Value, key: str, dtype: str) -> Matrix fails { EngineError } {
+    let tensor = field(result, key)?
+    if str_of(tensor, "dtype")? != dtype { fail EngineError.Decode { why: "$key: dtype is not $dtype" } }
+    let shape = array_of(tensor, "shape")?
+    if shape.len() != 2u64 { fail EngineError.Decode { why: "$key: not rank 2" } }
+    let .Some(rows) = shape[0u64].as_u64() else { fail EngineError.Decode { why: "$key: bad shape" } }
+    let .Some(columns) = shape[1u64].as_u64() else { fail EngineError.Decode { why: "$key: bad shape" } }
+    let .Some(data) = field(tensor, "data")?.as_bin_view() else {
+        fail EngineError.Decode { why: "$key: data is not bin" }
+    }
+    // A plain product would trap on a hostile shape.
+    let size = 0u64
+    try {
+        size = rows.checked_mul(columns)?.checked_mul(4u64)?
+    } catch {
+        std.Overflow { .. } => fail EngineError.Decode { why: "$key: shape overflows" },
+    }
+    if size != data.len() { fail EngineError.Decode { why: "$key: data length does not match shape" } }
+    Matrix { rows, columns, data: data.to_vec() }
+}
+
+fn result_of(b: [u8]) -> msgpack.Value fails { EngineError } {
+    let message = decode_message(b)?
+    let .Some(version) = field(message, "v")?.as_u64() else { fail EngineError.Decode { why: "v: not an integer" } }
+    if version != 1u64 { fail EngineError.Decode { why: "v: must be 1" } }
+    let .Some(ok) = field(message, "ok")?.as_bool() else { fail EngineError.Decode { why: "ok: not a bool" } }
+    if !ok {
+        let error = field(message, "error")?
+        fail EngineError.Remote { code: str_of(error, "code")?, message: str_of(error, "message")? }
+    }
+    field(message, "result")?.to_owned()
+}
+
+/// One MessagePack map. `msgpack` keeps duplicate and non-string keys; the spec refuses both.
+fn decode_message(b: [u8]) -> msgpack.Value fails { EngineError } {
+    try {
+        let value = msgpack.decode_value(b)?
+        check_keys(value)?
+        let .Map(_) = value else { fail EngineError.Decode { why: "message is not a map" } }
+        value
+    } catch {
+        msgpack.Error { fault, .. } => fail EngineError.Decode { why: "msgpack: $fault" },
+        _ => ?,
+    }
+}
+
+// Recursion is bounded by the decoder's `max_depth`.
+fn check_keys(value: msgpack.Value) fails { EngineError } {
+    match value {
+        .Array(items) => for item in items { check_keys(item)? },
+        .Map(entries) => {
+            let keys: Vec<str> = Vec.new()
+            for entry in entries {
+                let .Str(key) = entry.key else { fail EngineError.Decode { why: "map key is not a string" } }
+                keys.push(key.clone())
+                check_keys(entry.value)?
+            }
+            keys.sort_by { (a: str, b: str) -> std.Ordering => a.cmp(b) }
+            for i in 1..keys.len() {
+                if keys[i - 1u64] == keys[i] { fail EngineError.Decode { why: "duplicate map key" } }
+            }
+        },
+        _ => {},
+    }
+}
+
+fn field(map: msgpack.Value, key: str) -> view msgpack.Value fails { EngineError } {
+    let .Some(value) = map.get_view(key) else { fail EngineError.Decode { why: "$key: missing" } }
+    value
+}
+
+fn str_of(map: msgpack.Value, key: str) -> str fails { EngineError } {
+    let .Some(s) = field(map, key)?.as_str_view() else { fail EngineError.Decode { why: "$key: not a string" } }
+    "$s"
+}
+
+fn uint_of(map: msgpack.Value, key: str) -> u64 fails { EngineError } {
+    let .Some(n) = field(map, key)?.as_u64() else {
+        fail EngineError.Decode { why: "$key: not a non-negative integer" }
+    }
+    n
+}
+
+fn array_of(map: msgpack.Value, key: str) -> view Vec<msgpack.Value> fails { EngineError } {
+    let .Array(items) = field(map, key)? else { fail EngineError.Decode { why: "$key: not an array" } }
+    items
+}
+
+fn strs_of(map: msgpack.Value, key: str) -> Vec<str> fails { EngineError } {
+    let out: Vec<str> = Vec.new()
+    for item in array_of(map, key)? {
+        let .Some(s) = item.as_str_view() else { fail EngineError.Decode { why: "$key: not all strings" } }
+        out.push("$s")
+    }
+    out
+}
+
+/// The descriptor arrives as MessagePack; `parse_descriptor` takes JSON, as for files.
+fn to_json(value: msgpack.Value) -> std.json.Value fails { EngineError } {
+    match value {
+        .Nil => .Null,
+        .Bool(b) => .Bool { value: b },
+        .Uint(n) => integer("$n"),
+        .Int(n) => integer("$n"),
+        .Str(s) => .Str { value: s.clone() },
+        .Array(items) => {
+            let out = std.buf.new<std.json.Value>()
+            for item in items { out.push(to_json(item)?) }
+            .List { items: out }
+        }
+        .Map(entries) => {
+            let object = std.json.object()
+            for entry in entries {
+                let .Str(key) = entry.key else { fail EngineError.Decode { why: "map key is not a string" } }
+                object.push(key.clone(), to_json(entry.value)?)
+            }
+            object.finish()
+        }
+        _ => fail EngineError.Decode { why: "descriptor holds a type JSON lacks" },
+    }
+}
+
+fn integer(move text: str) -> std.json.Value {
+    .Number { value: std.json.Number { text } }
+}

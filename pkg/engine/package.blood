@@ -1,0 +1,7 @@
+Package {
+    name: "nx.engine",
+    caps: [],
+    deps: [Dep { name: "nx.formats" }, Dep { name: "msgpack", source: .Blood }],
+    // Tests read specs/fixtures.
+    test_caps: [.Fs],
+}
