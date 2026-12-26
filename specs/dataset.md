@@ -2,7 +2,7 @@
 
 The source of truth for one model and variant. The weight mapper and the sweep runner write it, and the packer reads it to build the app pack (design spec section 4.3). It is published on Hugging Face.
 
-Tables are Arrow IPC files (Feather v2), dense arrays are safetensors files, and every table has a parquet mirror for the Hugging Face viewer and DuckDB. Blood reads the Arrow and safetensors files and never the parquet.
+Tables are Arrow IPC files (Feather v2), dense arrays are safetensors files, and every table has a parquet mirror for the Hugging Face viewer and DuckDB. The packer and the app read the Arrow and safetensors files and never the parquet.
 
 Reference code: `tools/py/nx_tools/dataset.py` (writer and validator). A tiny valid dataset is in `specs/fixtures/dataset/tiny/`, written by `nx_tools.make_tiny_dataset`.
 
@@ -25,7 +25,7 @@ tables/vocab.arrow
 mirror/parquet/...                     each table's path with .parquet, same rows
 ```
 
-`ll` is the layer, zero-padded to at least two digits.
+`ll` is the layer, zero-padded to at least two digits. `ggg`, used below for MoE, is the group, zero-padded to at least three digits.
 
 ## Sharding
 
@@ -77,7 +77,7 @@ Provenance, all members present, `null` where they do not apply:
 
 ## Tables
 
-Each file is uncompressed Arrow IPC file format. The reference writer emits one record batch (none when the table is empty); readers accept any number. Columns appear in the order below, with these types, and hold no nulls except where marked. Rows are **strictly increasing** on the sort key, so the key is also unique. Strings sort by UTF-8 bytes.
+Each file is uncompressed Arrow IPC file format with no dictionary deltas. The reference writer emits one record batch (none when the table is empty); readers accept any number. Columns appear in the order below, with these types, and hold no nulls except where marked. A column not marked nullable has its Arrow field `nullable` flag false; `lens.score` has it true. A dictionary column's index type is int32 and its `ordered` flag false. Rows are **strictly increasing** on the sort key, so the key is also unique. Strings sort by UTF-8 bytes.
 
 Neuron ids are the descriptor's dense u32 ids.
 
@@ -132,7 +132,7 @@ Sort: `neuron, lens, pole, rank`.
 | `pole` | uint8 | see Poles |
 | `rank` | uint16 | 0 is the strongest |
 | `token` | uint32 | below `tokenizer.vocab_size`, with a row in `vocab` |
-| `score` | float32, nullable | |
+| `score` | float32, nullable | finite when not null |
 
 Example: `(0, 0, 0, 0, 1, null)`: lens 0, neuron 0, positive pole, top token 1, no score.
 
@@ -148,20 +148,22 @@ Sort: `source, target, kind`.
 | `weight` | float32 | finite magnitude, >= 0; the signed weight is `sign * weight` |
 | `kind` | utf8 | `weights_only` or `routing_weighted` |
 
+A pair of neurons appears at most once per `kind`, in either orientation.
+
 The window rule: `|layer(target) - layer(source)| <= link_window` for every row, and a `weights_only` link never stays inside its layer. The target may be in an earlier or a later layer. Long-range links are not part of a dataset; the app computes them on demand into the overlay store.
 
 Example: `(0, 9, -1, 0.1, "weights_only")`.
 
 ### stats
 
-Sort: `neuron, stat, pole`.
+Sort: `neuron, stat, pole`, with `stat` sorted by its string value, not its dictionary index.
 
 | Column | Type | Meaning |
 |---|---|---|
 | `neuron` | uint32 | in the shard's (layer, group) |
 | `pole` | uint8 | see Poles |
 | `stat` | dictionary<int32, utf8> | stat name |
-| `value` | float64 | |
+| `value` | float64 | finite |
 
 Booleans are 0 or 1. A stat whose name is a key of `manifest.enums` holds an integer index into that list of labels.
 
@@ -252,7 +254,7 @@ The schema string is `nx.dataset/<major>`. A reader refuses any major it does no
 - Manifest schema, `descriptor_hash`, `link_window`, the required shards.
 - Per shard: SHA-256 first (a mismatched file is not parsed), provenance, canonical path, then schema, row count, nulls and sort order.
 - Ids within the shard and below `neuron_count`; `neurons` rows equal to the descriptor's ranges.
-- Poles, token ids, vocab and lens references, link sign, weight, kind and window, enum values.
+- Poles, token ids, vocab and lens references, link sign, weight, kind, window and repeated pairs, enum and boolean values, finite floats.
 - Layout dtypes, shapes, `xy` range and cell range.
 
-It returns one string per broken rule, `<file>: <rule>: <detail>`, and never raises on a damaged file. It does not compare the parquet mirror.
+It returns one string per broken rule, `<file>: <rule>: <detail>`, and never raises on a damaged file. It does not compare the parquet mirror, and it does not detect compressed bodies or dictionary deltas: the packer's Arrow reader has to refuse them.

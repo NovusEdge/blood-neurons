@@ -15,6 +15,7 @@ from . import descriptor as D
 SCHEMA = "nx.dataset/1"
 POLES = (0, 1, 255)
 LINK_KINDS = ("weights_only", "routing_weighted")
+BOOLEAN_STATS = ("supported_BH", "supported_BY", "sampling_stable")
 
 
 def _schema(*columns, nullable=()):
@@ -200,12 +201,20 @@ def _check_lens(table, model, key, ctx):
         errs.append("token: no row in tables/vocab.arrow")
     if "lens_ids" in ctx and not np.isin(_column(table, "lens"), ctx["lens_ids"]).all():
         errs.append("lens: no row in tables/lenses.arrow")
+    # Asked of Arrow, because numpy turns a null score into a NaN.
+    if pc.all(pc.is_finite(table["score"])).as_py() is False:
+        errs.append("score: must be finite or null")
     return errs
 
 
 def _check_links(table, model, key, ctx):
     source = _column(table, "source").astype(np.int64)
     target = _column(table, "target").astype(np.int64)
+    for name in LINK_KINDS:
+        of_kind = _column(table, "kind") == name
+        low, high = np.minimum(source, target)[of_kind], np.maximum(source, target)[of_kind]
+        # A reversed pair usually sits in another shard, so the pairs are compared after all shards.
+        ctx["link_pairs"].setdefault(name, []).append((low.astype(np.uint64) << np.uint64(32)) | high.astype(np.uint64))
     weight = _column(table, "weight")
     kind = _column(table, "kind")
     errs = _check_shard_ids(source, "source", model, key)
@@ -234,6 +243,11 @@ def _check_stats(table, model, key, ctx):
         errs.append("pole: must be 0, 1 or 255")
     stat = table["stat"].combine_chunks().cast(pa.utf8()).to_numpy(zero_copy_only=False)
     value = _column(table, "value")
+    if not np.isfinite(value).all():
+        errs.append("value: must be finite")
+    for name in BOOLEAN_STATS:
+        if not np.isin(value[stat == name], (0, 1)).all():
+            errs.append(f"value: stat {name} must be 0 or 1")
     for name, labels in ctx["enums"].items():
         codes = value[stat == name]
         if not ((codes >= 0) & (codes < len(labels)) & (codes == np.floor(codes))).all():
@@ -245,13 +259,36 @@ _TABLE_CHECKS = {"neurons": _check_neurons, "lenses": _check_lenses, "lens": _ch
                  "links": _check_links, "stats": _check_stats, "vocab": _check_vocab}
 
 
+def _schema_differences(got: pa.Schema, want: pa.Schema) -> list[str]:
+    if got.names != want.names:
+        return [f"schema: expected columns {want.names}, got {got.names}"]
+    errs = []
+    for have, expected in zip(got, want):
+        if have.type != expected.type:
+            errs.append(f"schema: column {expected.name}: type is {have.type}, expected {expected.type}")
+        if have.nullable != expected.nullable:
+            errs.append(f"schema: column {expected.name}: nullable is {have.nullable}, expected {expected.nullable}")
+    return errs
+
+
+def _repeated_pairs(link_pairs: dict) -> list[str]:
+    errs = []
+    for kind, chunks in link_pairs.items():
+        pairs = np.sort(np.concatenate(chunks))
+        repeated = pairs[1:][pairs[1:] == pairs[:-1]]
+        if repeated.size:
+            low, high = divmod(int(repeated[0]), 2**32)
+            errs.append(f"tables/links: pair: neurons {low} and {high} appear more than once with kind {kind}")
+    return errs
+
+
 def _validate_table(path: Path, shard: dict, model: _Model, key, ctx) -> list[str]:
     name = shard["table"]
     with pa.memory_map(str(path)) as source:
         table = ipc.open_file(source).read_all()
     table.validate(full=True)
     if not table.schema.equals(SCHEMAS[name], check_metadata=False):
-        return [f"schema: expected {SCHEMAS[name].names} with the types of nx.dataset/1, got {table.schema}"]
+        return _schema_differences(table.schema, SCHEMAS[name])
     errs = []
     if table.num_rows != shard["rows"]:
         errs.append(f"rows: manifest says {shard['rows']}, file has {table.num_rows}")
@@ -337,7 +374,7 @@ def validate(root) -> list[str]:
         if manifest["schema"] != SCHEMA:
             return [f"manifest.json: schema: expected {SCHEMA}, got {manifest['schema']!r}"]
         ctx = {"descriptor_hash": digest, "link_window": manifest["params"]["link_window"],
-               "enums": manifest["enums"]}
+               "enums": manifest["enums"], "link_pairs": {}}
         if not isinstance(ctx["link_window"], int) or ctx["link_window"] < 0:
             return ["manifest.json: link_window: expected an int >= 0"]
         if not all(isinstance(v, list) for v in ctx["enums"].values()):
@@ -369,6 +406,7 @@ def validate(root) -> list[str]:
         except Exception as e:
             errs.append(f"{rel}: unreadable: {e!r}")
 
+    errs += _repeated_pairs(ctx["link_pairs"])
     required = [(t, 0, 0) for t in MODEL_TABLES]
     required += [(t, *key) for key in model.ranges for t in ("neurons", "layout")]
     errs += [f"manifest.json: missing shard: table {t}, layer {layer}, group {group}"

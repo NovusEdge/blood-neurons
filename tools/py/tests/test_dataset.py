@@ -76,6 +76,51 @@ def test_validator_catches_bad_value(root, rel, column, value, rule):
     assert any(e.startswith(rel) and rule in e for e in errs), errs
 
 
+@pytest.mark.parametrize("rel, column, value, rule", [
+    ("tables/lens/L00.arrow", "score", float("nan"), "score"),
+    ("tables/stats/L00.arrow", "value", float("inf"), "finite"),
+])
+def test_validator_catches_non_finite_floats(root, rel, column, value, rule):
+    table = read(root, rel)
+    values = table[column].to_pylist()
+    values[-1] = value
+    rewrite(root, rel, with_column(table, column, values))
+    assert any(e.startswith(rel) and rule in e for e in DS.validate(root))
+
+
+def test_validator_catches_a_boolean_stat_that_is_neither_0_nor_1(root):
+    rel = "tables/stats/L00.arrow"
+    table = read(root, rel)
+    values = table["value"].to_pylist()
+    values[table["stat"].to_pylist().index("supported_BH")] = 0.5
+    rewrite(root, rel, with_column(table, "value", values))
+    assert any("supported_BH must be 0 or 1" in e for e in DS.validate(root))
+
+
+def test_validator_checks_enum_values_against_their_labels(root):
+    manifest = json.loads((root / "manifest.json").read_text())
+    # steer_kl holds fractions, so treating it as an enum breaks every row.
+    manifest["enums"] = {"steer_kl": ["low", "high"]}
+    DS.write_manifest(root, manifest)
+    assert any("enum labels" in e for e in DS.validate(root))
+
+
+def test_validator_catches_a_pair_linked_from_both_ends(root):
+    # L00 already holds 0 -> 8. The reverse row lives in the other shard, and is strictly sorted there.
+    link = {"source": 8, "target": 0, "sign": 1, "weight": 0.5, "kind": "weights_only"}
+    rewrite(root, "tables/links/L01.arrow", pa.Table.from_pylist([link], schema=DS.SCHEMAS["links"]))
+    errs = DS.validate(root)
+    assert errs == ["tables/links: pair: neurons 0 and 8 appear more than once with kind weights_only"]
+
+
+def test_validator_names_a_column_written_as_nullable(root):
+    rel = "tables/neurons/L00.arrow"
+    table = read(root, rel)
+    loose = pa.schema([field.with_nullable(True) if field.name == "layer" else field for field in table.schema])
+    rewrite(root, rel, table.cast(loose))
+    assert f"{rel}: schema: column layer: nullable is True, expected False" in DS.validate(root)
+
+
 @pytest.mark.parametrize("rel", ["tables/lens/L00.arrow", "tables/links/L00.arrow", "tables/stats/L00.arrow"])
 def test_validator_catches_unsorted_rows(root, rel):
     table = read(root, rel)
