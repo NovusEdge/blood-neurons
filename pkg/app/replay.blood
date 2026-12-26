@@ -1,0 +1,78 @@
+namespace nx.app
+
+/// A scripted run of the app at a fixed frame step (specs/take-format.md). `steps` is sorted by
+/// frame.
+pub struct Take { pack: str, w: u32, h: u32, fps: u32, frames: u32, steps: Vec<(u32, Command)> }
+
+pub fn parse_take(b: [u8]) -> Take fails { CommandJsonError } {
+    let doc = try { std.json.Value.parse_bytes(b)? } catch {
+        e => fail bad("", "not valid JSON: ${e}"),
+    }
+    // Before the member check: a newer version may add members.
+    if text_at(doc, "", "format")? != "nx.take" { fail bad("format", "expected \"nx.take\"") }
+    if uint_at(doc, "", "version")? != 1u32 { fail bad("version", "this reader knows version 1") }
+    only(doc, "", ["format", "version", "pack", "size", "fps", "frames", "steps"])?
+    let size = member(doc, "", "size")?
+    if !size.is_array() || size.len() != 2u64 { fail bad("size", "expected [width, height]") }
+    let fps = uint_at(doc, "", "fps")?
+    if fps == 0u32 { fail bad("fps", "must be above zero") }
+    let frames = uint_at(doc, "", "frames")?
+    Take {
+        pack: text_at(doc, "", "pack")?,
+        w: element_uint(size, 0u64)?,
+        h: element_uint(size, 1u64)?,
+        fps,
+        frames,
+        steps: parse_steps(member(doc, "", "steps")?, frames)?,
+    }
+}
+
+fn element_uint(size: std.json.Value, i: u64) -> u32 fails { CommandJsonError } {
+    let path = "size[$i]"
+    let .Some(found) = size.at_view(i) else { fail bad(path, "missing") }
+    uint_value(found.to_owned(), path)?
+}
+
+fn parse_steps(v: std.json.Value, frames: u32) -> Vec<(u32, Command)> fails { CommandJsonError } {
+    if !v.is_array() { fail bad("steps", "expected an array") }
+    let steps: Vec<(u32, Command)> = Vec.new()
+    let previous = 0u32
+    for i in 0..v.len() {
+        let path = "steps[$i]"
+        let .Some(found) = v.at_view(i) else { fail bad(path, "missing") }
+        let step = found.to_owned()
+        only(step, path, ["frame", "cmd"])?
+        let frame = uint_at(step, path, "frame")?
+        // `step_take` walks the steps with one cursor, so either mistake would never play right.
+        if frame < previous { fail bad(join(path, "frame"), "steps must be sorted by frame") }
+        if frame >= frames { fail bad(join(path, "frame"), "past the last frame") }
+        previous = frame
+        let command = member(step, path, "cmd")?
+        let cmd = try { command_from_json(command)? } catch {
+            CommandJsonError { path: inner, why } => fail bad(join(join(path, "cmd"), inner), why),
+        }
+        steps.push((frame, move cmd))
+    }
+    steps
+}
+
+/// Advances one fixed step: applies the commands for `frame`, settles I/O with `serve`, then one
+/// Tick. `cursor` is the next step to apply; start it at 0 and call for frames in order.
+///
+/// `serve` takes the requests in `s.outbox` and queues their replies in `s.inbox` before it
+/// returns. Loading stops early if it queues none.
+pub fn step_take(mut s: State, t: Take, frame: u32, mut cursor: u64, serve: |mut State| -> ()) -> Vec<Outcome> {
+    let outcomes: Vec<Outcome> = Vec.new()
+    while cursor < t.steps.len() && t.steps[cursor].0 <= frame {
+        outcomes.push(apply(mut s, t.steps[cursor].1.clone()))
+        cursor += 1u64
+    }
+    // A reply can queue further requests (manifest, then overview, then map chunks).
+    while !s.outbox.is_empty() || !s.inbox.is_empty() {
+        serve(mut s)
+        if s.inbox.is_empty() { break }
+        let _ = update(mut s, .Pump)
+    }
+    let _ = update(mut s, .Tick)
+    outcomes
+}

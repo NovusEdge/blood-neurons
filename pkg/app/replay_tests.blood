@@ -1,0 +1,140 @@
+namespace nx.app
+
+/// Any finite f32, so decimal printing is exercised on every exponent.
+fn random_float(mut t: std.Tape) -> f32 {
+    let x = std.f32.from_bits(t.uint_span(0u64, std.u32.MAX.to_u64()).to_u32())
+    if std.f32.is_finite(x) { x } else { 0.0 }
+}
+
+fn random_uint(mut t: std.Tape) -> u32 { t.uint_span(0u64, std.u32.MAX.to_u64()).to_u32() }
+
+fn random_id(mut t: std.Tape) -> Option<u32> {
+    if t.bool() { .Some(random_uint(mut t)) } else { .None }
+}
+
+fn random_camera(mut t: std.Tape) -> nx.render.Camera {
+    nx.render.Camera {
+        target: nx.render.Vec3 { x: random_float(mut t), y: random_float(mut t), z: random_float(mut t) },
+        distance: random_float(mut t),
+        yaw: random_float(mut t),
+        pitch: random_float(mut t),
+        fov_deg: random_float(mut t),
+    }
+}
+
+fn random_command(mut t: std.Tape) -> Command {
+    match t.pick(17u64) {
+        0u64 => Command.OpenPack { url: t.utf8(12u64) },
+        1u64 => Command.Resize { w: random_uint(mut t), h: random_uint(mut t) },
+        2u64 => Command.SetCamera { cam: random_camera(mut t) },
+        3u64 => Command.Orbit { dyaw: random_float(mut t), dpitch: random_float(mut t) },
+        4u64 => Command.Zoom { factor: random_float(mut t) },
+        5u64 => Command.FlyToLayer { layer: random_uint(mut t) },
+        6u64 => Command.FlyToNeuron { id: random_uint(mut t) },
+        7u64 => Command.Home,
+        8u64 => Command.Hover { id: random_id(mut t) },
+        9u64 => Command.Select { id: random_id(mut t) },
+        10u64 => Command.PointerAt { x: random_float(mut t), y: random_float(mut t) },
+        11u64 => Command.SetLens { lens: random_uint(mut t) },
+        12u64 => Command.SetMode { mode: if t.bool() { Mode.Plain } else { Mode.Supported } },
+        13u64 => Command.Search { query: t.utf8(12u64) },
+        14u64 => Command.ClearSearch,
+        15u64 => Command.ConnectRecorded { url: t.utf8(12u64) },
+        _ => Command.RunRecordedRead,
+    }
+}
+
+test "every command survives a JSON round trip" (seed: u64, mut t: std.Tape) {
+    let c = random_command(mut t)
+    let back = command_from_json(command_to_json(c))?
+    assert command_to_json(back) == command_to_json(c)
+}
+
+// Comparing two encodings cannot see precision lost by the encoder, so this compares the floats.
+test "camera floats come back bit for bit through JSON text" (seed: u64, mut t: std.Tape) {
+    let cam = random_camera(mut t)
+    let text = command_to_json(.SetCamera { cam }).encode()
+    let back = command_from_json(std.json.Value.parse(text)?)?
+    assert back is .SetCamera { cam: got } && got == cam
+}
+
+fn refused_at(text: str) -> str fails { std.json.Bad } {
+    match try command_from_json(std.json.Value.parse(text)?) {
+        .Ok(_) => "accepted",
+        .Err(e) => e.path.clone(),
+    }
+}
+
+test "unknown command names and bad fields are refused with a path" {
+    let r = try command_from_json(std.json.Value.parse("{\"Teleport\":{}}")?)
+    assert r.is_err()
+    let r2 = try command_from_json(std.json.Value.parse("{\"Zoom\":{\"factor\":\"big\"}}")?)
+    assert r2 is .Err(e) && e.path == "Zoom.factor"
+    assert refused_at("{\"Zoom\":{\"factor\":2,\"facter\":3}}")? == "Zoom.facter"
+    assert refused_at("{\"Zoom\":{\"factor\":1e39}}")? == "Zoom.factor"
+    assert refused_at("{\"Select\":{\"id\":4294967296}}")? == "Select.id"
+    assert refused_at("{\"Select\":{}}")? == "Select.id"
+}
+
+const TAKE_HEAD: str = "{\"format\":\"nx.take\",\"version\":1,\"pack\":\"p\",\"size\":[320,180],\"fps\":30,\"frames\":10,\"steps\":["
+
+fn take_refused_at(steps: str) -> str {
+    let text = "${TAKE_HEAD}$steps]}"
+    match try parse_take(std.bytes.of_str(text).view_of()) {
+        .Ok(_) => "accepted",
+        .Err(e) => e.path.clone(),
+    }
+}
+
+test "a take is refused at the step that cannot play" {
+    let home = "{\"frame\":5,\"cmd\":{\"Home\":{}}}"
+    assert take_refused_at("$home,{\"frame\":4,\"cmd\":{\"Home\":{}}}") == "steps[1].frame"
+    assert take_refused_at("$home,{\"frame\":10,\"cmd\":{\"Home\":{}}}") == "steps[1].frame"
+    assert take_refused_at("$home,{\"frame\":6,\"cmd\":{\"Zoom\":{\"factor\":null}}}") == "steps[1].cmd.Zoom.factor"
+}
+
+@derive(Copy, Eq)
+struct Sample { cam: nx.render.Camera, rev: u64, hover: Option<u32>, selected: Option<u32> }
+
+/// Plays a take, answering its requests from the pack directory it names. One sample per frame.
+fn run_cameras(t: Take) -> Vec<Sample> needs { std.sys.Fs, std.test.Asserts } {
+    let s = State.new(.Native)
+    let cursor = 0u64
+    let samples: Vec<Sample> = Vec.new()
+    for frame in 0u32..t.frames {
+        let outcomes = step_take(mut s, t, frame, mut cursor, { (mut st: State) -> () =>
+            try { serve(mut st, t.pack, "")? } catch { e => std.test.fail_msg("read failed: ${e}") }
+        })
+        for i in 0..outcomes.len() { assert reason_of(outcomes[i].clone()) == "" }
+        // The take's loads finish inside the step that asks for them.
+        assert s.ready() && s.pending.len() == 0u64
+        samples.push(Sample { cam: s.cam, rev: s.rev, hover: s.hover, selected: s.selected })
+    }
+    assert cursor == t.steps.len()
+    samples
+}
+
+test "replaying a take twice gives the same camera and state at every frame" {
+    provide { std.sys.Host } {
+        let take = parse_take(std.sys.Fs.read("replay/tiny_orbit.json")?)?
+        let a = run_cameras(take)
+        let b = run_cameras(take)
+        assert a.len() == take.frames.to_u64() && b.len() == a.len()
+        for i in 0..a.len() { assert a[i] == b[i] }
+    }
+}
+
+test "each step of a take lands on its own frame" {
+    provide { std.sys.Host } {
+        let take = parse_take(std.sys.Fs.read("replay/tiny_orbit.json")?)?
+        let frames = run_cameras(take)
+        let yaw = frames[9u64].cam.yaw
+        assert std.f32.abs(frames[10u64].cam.yaw - yaw - 0.02) < 0.0001
+        assert std.f32.abs(frames[60u64].cam.yaw - yaw - 51.0 * 0.02) < 0.001
+        assert frames[61u64].cam == frames[60u64].cam
+        assert frames[39u64].selected.is_none() && frames[40u64].selected == .Some(9u32)
+        // The flight starts with the Tick of the frame that asks for it.
+        assert frames[69u64].cam == frames[61u64].cam
+        assert frames[70u64].cam.target != frames[69u64].cam.target
+    }
+}
