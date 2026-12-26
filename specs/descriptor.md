@@ -71,7 +71,7 @@ All members listed are required.
 
 | Member | Type | Meaning and allowed values |
 |---|---|---|
-| `schema` | string | `"nx.descriptor/1"` |
+| `schema` | string | `"nx.descriptor/1"` or a minor of it, `"nx.descriptor/1.<minor>"` (section 7) |
 | `identity.repo` | string | Model repository id, for example `Qwen/Qwen3.5-4B` |
 | `identity.revision` | string | Repository commit, 40 lowercase hex characters |
 | `identity.base_model` | string | Key of the base model. Layout is keyed to it |
@@ -100,18 +100,20 @@ All members listed are required.
 
 ### What the reference validator checks
 
-`validate` rejects, naming the path:
+For any JSON value, `validate` either accepts it or raises one error, a `ValueError` in the reference implementation, whose message starts with the path of the bad field followed by `:`. The root is `$`. Errors found by the value checks in the first item have paths starting with `$.`; the others omit that prefix (`addressing.ranges[0].kind`). It rejects:
 
-- any non-integer number, or an integer outside 0 to 2^53 - 1, anywhere in the object;
-- a `schema` other than `nx.descriptor/1`;
-- a missing or wrongly typed member among `identity.*`, `precision.dtype`, `tokenizer.*`, `topology.layers`, `topology.hidden`, `topology.layer_specs`, `addressing.neuron_count`, `addressing.ranges`, `sites` and `meta.licence`;
+- anywhere in the value: a non-integer number, an integer outside 0 to 2^53 - 1, a string or key with an unpaired surrogate, or nesting deeper than 64 levels;
+- a root that is not an object;
+- a `schema` that is not `nx.descriptor/1` or `nx.descriptor/1.<minor>`;
+- a missing or wrongly typed member from the table above, `meta.hash` excepted; `true` and `false` are not integers;
+- a member that is not in the table, in any object except `meta`;
 - a `revision` or `tokenizer.hash` that is not lowercase hex of the stated length;
 - a `layer_specs` length other than `layers`;
-- ranges that are not contiguous from 0, have a count below 1, a layer out of range, a non-integer group, or are out of (layer, group) order;
+- ranges that are not contiguous from 0, have a count below 1, a layer out of range, or are out of (layer, group) order;
 - a `neuron_count` that differs from the sum of the counts, or is 2^32 or more;
 - an unknown site name.
 
-It does not check the members of `layer_specs` entries, `ranges[].kind`, that (kind, layer, group) is unique, `meta.hash`, or that range counts agree with the layer widths. Writers must still get these right. A caller that needs `meta.hash` verified compares it with the computed hash.
+It does not check `meta.hash`, the values of `kinds`, `ranges[].kind` or `activation`, that (kind, layer, group) is unique, or that range counts agree with the layer widths. Writers must still get these right. A caller that needs `meta.hash` verified compares it with the computed hash.
 
 ## 4. Neuron addressing
 
@@ -156,9 +158,9 @@ A precision difference is reported as `dtype`. `topology`, `addressing`, `precis
 
 ## 7. Versioning
 
-`schema` is `nx.descriptor/<major>`, and a later additive minor is written `nx.descriptor/<major>.<minor>`, for example `nx.descriptor/1.1`. A reader refuses a schema string it does not implement. Version 1 readers implement exactly `nx.descriptor/1`, so they refuse `1.1` as well as other majors.
+`schema` is `nx.descriptor/<major>` or `nx.descriptor/<major>.<minor>`, where `<minor>` is a decimal number with no leading zero. A reader accepts every minor of a major it implements and refuses other majors and any other string. A version 1 reader therefore accepts `nx.descriptor/1`, `1.1` and `1.7`, and refuses `nx.descriptor/2`, `nx.descriptor/1.01` and `nx.descriptor/10`.
 
-Within `nx.descriptor/1`, additional members may appear only inside `meta`. Readers ignore them, and they are part of the hashed bytes. Writers must not add members elsewhere; a member added inside `topology`, `addressing`, `precision` or `tokenizer` would change the comparison result.
+A minor version may add members inside `meta` only. Readers ignore the members of `meta` they do not know, and those members are part of the hashed bytes. An unknown member anywhere else is an error in every minor. Any other change needs a new major.
 
 ## 8. Fixtures and reference implementation
 
