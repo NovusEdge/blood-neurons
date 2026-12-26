@@ -80,7 +80,7 @@ priv fn shell(s: nx.native.Spike, mut sh: ui.app.Shell<ui.app.Main, nx.native.Ms
 priv fn draw(_id: ui.app.Main, s: nx.native.Spike, mut v: ui.View<nx.native.Msg>) {
     v.image("map", ui.Size { w: s.size.w.to_f32(), h: s.size.h.to_f32() }, s.image)
     // A `Down` that `on_input` consumes captures the pointer and `on_drag` never starts, so the two
-    // cannot be observed in one run.
+    // cannot be observed in one run. With `on_drag` attached the `Up` goes to the drag as well.
     let raw = s.raw
     v.on_input(|move e| {
         match e.kind {
@@ -90,7 +90,11 @@ priv fn draw(_id: ui.app.Main, s: nx.native.Spike, mut v: ui.View<nx.native.Msg>
             } else {
                 ui.Reply<nx.native.Msg>.Pass
             },
-            .Up { .. } => ui.Reply<nx.native.Msg>.Send(nx.native.Msg.Up { x: e.x, y: e.y }),
+            .Up { .. } => if raw {
+                ui.Reply<nx.native.Msg>.Send(nx.native.Msg.Up { x: e.x, y: e.y })
+            } else {
+                ui.Reply<nx.native.Msg>.Pass
+            },
             .Wheel { dx, dy, .. } => ui.Reply<nx.native.Msg>.Send(nx.native.Msg.Wheel { x: e.x, y: e.y, dx, dy }),
             _ => ui.Reply<nx.native.Msg>.Pass,
         }

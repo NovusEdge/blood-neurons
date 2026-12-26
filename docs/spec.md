@@ -123,7 +123,7 @@ The image is displayed at window size, so a 1080p window shows the 720p render u
 
 ## 5. Native and wasm builds
 
-**Native (primary):** Linux x86-64, built on Daytona with Clang 19+ and wgpu-native v29 through the `BLOOD_CC` wrapper from pkg/ui's README. `libwgpu_native.so` ships beside the binary with an `$ORIGIN/lib` rpath. The binary is copied to the laptop and run there against the full pack.
+**Native (primary):** Linux x86-64, built on Daytona with Clang 19+ and wgpu-native v29 in system directories; the laptop uses its system wgpu-native. The binary is copied to the laptop and run there against the full pack.
 
 **Wasm (stretch for the video, wanted for the post):** `wasm32-unknown`, built on Daytona with `wasm-ld`.
 - Data: ui.web loads modules with zero imports, so our ~40-line `web/glue.js` fetches the web pack parts, copies them into wasm memory through the exported `blood_alloc`, and calls an exported `load_pack(ptr, len)`. The pack reader takes `[u8]` in both builds; natively the bytes come from `std.sys.Fs`.

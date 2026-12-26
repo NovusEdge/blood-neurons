@@ -1489,7 +1489,7 @@ Expected: tests pass; both runs print upload p50 and p95; the raw files have `w*
 
 - [ ] **Step 5: Prepare the laptop run for the owner**
 
-Package `out/native/nx-spike` and `lib/` as `out/native/nx-spike.tgz`, copy it to the laptop (base64 through `run.sh`, or the Daytona preview URL and `curl`), into `/home/novusedge/Projects/blood-neurons/out/native/`. The owner runs `LD_LIBRARY_PATH=./lib ./nx-spike --frames 600 --size 1280x720` and drags and scrolls over the window. Do not run it yourself unless the owner says so (laptop rule); put the exact command in the result file.
+Copy `out/native/nx-spike` to the laptop (base64 through `run.sh`, or the Daytona preview URL and `curl`), into `/home/novusedge/Projects/blood-neurons/out/native/`. The laptop needs the AUR `wgpu-native` 29.0.1.1. The owner runs `./nx-spike --frames 600 --size 1280x720` and drags and scrolls over the window. Do not run it yourself unless the owner says so (laptop rule); put the exact command in the result file.
 
 - [ ] **Step 6: Write `docs/spikes/native-image.md`**
 
@@ -2420,6 +2420,7 @@ git commit -s -m "feat(packer): canonical dataset to three-tier pack, validated 
   pub const CHUNK_RETRIES: u8 = 1u8
   pub const DETAIL_BLOCKS_IN_MEMORY: u64 = 64u64   // LRU; keeps wasm memory bounded on long sessions
   pub const NEURON_CAP: u64 = 9000000u64           // upper end of the spec's 7-9M range until the default is decided
+  pub const CLICK_SLOP: f32 = 4.0f32               // a drag that ends within this many points of the press, on both axes, is a click
 
   // platform.blood
   @derive(Copy, Eq) pub enum Status { Ok, NotFound, Failed }
@@ -2824,10 +2825,11 @@ git commit -s -m "data: Qwen3.5-4B canonical dataset built and validated (run lo
   `nx.view`:
   ```blood
   pub enum MapSlot { Image { id: ui.ImageId }, Surface }         // native shows a replace_image image; web reserves View.surface slot 1
-  pub enum ViewMsg { Cmd { c: nx.app.Command }, Pointer { x: f32, y: f32 }, Drag { dx: f32, dy: f32 }, Wheel { dy: f32 }, Click, PickModel { i: u32 } }
-  pub struct UiState { registry: Vec<nx.app.RegistryEntry> = [], query_draft: str = "", hud: bool = false, fps: f32 = 0.0 }
+  pub enum ViewMsg { Cmd { c: nx.app.Command }, Pointer { x: f32, y: f32 }, DragStart { x: f32, y: f32 }, Drag { x: f32, y: f32 }, Wheel { dy: f32 }, Click, PickModel { i: u32 } }
+  pub struct UiState { registry: Vec<nx.app.RegistryEntry> = [], query_draft: str = "", hud: bool = false, fps: f32 = 0.0, drag_last: Option<(f32, f32)> = .None }
   pub fn draw(s: nx.app.State, u: UiState, map: MapSlot, mut v: ui.View<ViewMsg>)
   pub fn to_commands(s: nx.app.State, u: UiState, m: ViewMsg) -> Vec<nx.app.Command>   // the only place UI input becomes commands
+  pub fn track(mut u: UiState, m: ViewMsg)   // every host calls it after to_commands; sets drag_last on DragStart and Drag
   ```
 
 Scene rules:
@@ -2839,7 +2841,7 @@ Scene rules:
 
 View layout (all drawn with `ui.View` from `pkg/ui` at v0.0.24; look up container, text, button and text-field names with `blood map --sig 'ui.View.*'` and the `tools/ui-preview` sources before writing, and record them in `docs/results/C1.md`):
 - Top bar: model picker (registry entries, `PickModel`), search field (`query_draft`; Enter sends `Search`), lens picker (manifest `lenses`), mode toggle (Plain, Supported), engine status (none, connecting, connected exact, connected with a mismatch mark listing the fields, blocked, failed; plus "recorded" when `synthetic`).
-- Centre: `MapSlot` filling the remaining space, with `on_input` (move to `Pointer`, wheel to `Wheel`, press-release without motion to `Click`) and `on_drag` (to `Drag`), or the stack-with-transparent-rect fallback if spike T6 Q4 or T7 Q4 said so.
+- Centre: `MapSlot` filling the remaining space, with `on_input` and `on_drag` on the same node. `on_input` sends `Pointer` for a move and `Wheel` for a wheel event, and returns `.Pass` for `Down` and `Up`: a consumed `Down` captures the pointer and no drag starts, and with `on_drag` attached `on_input` never sees `Down` or `Up`. `on_drag` owns the press: `Start` sends `DragStart`, `Move` sends `Drag`, and an `End` with `|dx|` and `|dy|` (measured from the press) at or below `nx.app.CLICK_SLOP` sends `Click`.
 - Tooltip near the pointer while hovering: neuron label (`Descriptor.label`), both poles' top tokens for the current lens, each through `escape_token` and in quotes, with a "default lens" note when it falls back.
 - Right panel when a neuron is selected: label; per pole and per lens, ranked tokens with scores; stats with their names (`confidence_flag` shown as its enum string; no more digits than f32 holds); links from the detail block only, grouped by `link_dir` with the other neuron's label and weight, each a button sending `FlyToNeuron` then `Select`; a "loading" row while the detail block is pending; a "failed to load" row if it failed.
 - Search results list under the bar: up to 50 hits with label, tier and matched token; a hit sends `FlyToNeuron` and `Select`.
@@ -2847,22 +2849,18 @@ View layout (all drawn with `ui.View` from `pkg/ui` at v0.0.24; look up containe
 - Error phase: a centred message with the error text and the pack URL.
 - Fonts: use the font `ui` bundles at v0.0.24 if it is not Inter, Geist or Source Serif; otherwise self-host a less common open face and record which in `docs/results/C1.md`.
 
-`to_commands` maps: `Drag` to `Orbit { dyaw: dx * 0.005, dpitch: dy * 0.005 }`; `Wheel` to `Zoom { factor: exp(dy * 0.001) }`; `Pointer` to `PointerAt`; `Click` to `Select { id: s.hover }`; `PickModel { i }` to `OpenPack` with the entry's pack URL resolved against the registry URL.
+`to_commands` maps: `Drag` to `Orbit { dyaw: dx * 0.005, dpitch: dy * 0.005 }`, where `dx` and `dy` are the step from `u.drag_last` (the `ui.DragEvent` offsets are cumulative); `Wheel` to `Zoom { factor: exp(dy * 0.001) }`; `Pointer` to `PointerAt`; `Click` to `Select { id: s.hover }`; `PickModel { i }` to `OpenPack` with the entry's pack URL resolved against the registry URL.
 
-Input rules from the T7 laptop run (drag starts and ends arrived, no drag moves, no wheel):
-- Zoom must work without a wheel: `+` and `-` keys and two buttons in the top bar, each sending a fixed `Zoom` step. `+` and `-` typed into the search field do not zoom.
-- No held-key state: stock `pkg/ui` never emits KeyUp on Linux (upstream #3340). Each KeyDown, auto-repeat included, sends one `Orbit` or `Zoom` step. Check that a modifier does not stick after a shortcut in the search field.
-- `draw` wires drag according to Step 0.
+Input rules from the owner's laptop run on Blood 0.0.24 (2026-12-26):
+- Drag works through `on_drag`.
+- Wheel events arrive with `dx` 0 and `dy` in multiples of 36. Zoom uses the wheel; there are no zoom keys or buttons.
+- No held-key controls: stock `pkg/ui` never emits KeyUp on Linux (upstream #3340).
 
 `specs/registry.md` (new): the `nx.registry` version 1 format that `parse_registry` reads. It is a public contract from M4.
 
-- [ ] **Step 0: Re-run the input spike before writing the views**
+- [x] **Step 0: Re-run the input spike before writing the views** (done 2026-12-26)
 
-Ask the owner to run the spike binary with the command in `docs/results/U1.md` (built on Blood 0.0.24; `--raw` logs button down and up in `on_input`): "hold the button and move at least 200 px", with a mouse wheel and a two-finger touchpad scroll. Record the log in `docs/results/C1.md`.
-- If `on_drag` reports moves, use it.
-- If it reports none, derive `Drag` in `on_input` from button down, move and up, and do not use `on_drag` on native.
-- If down and up do not reach `on_input` either, put a transparent `v.rect` over the image to carry the handlers.
-- If the touchpad sends no wheel events, file it upstream (after the owner approves the text).
+The owner ran the command in `docs/results/U1.md`; the logs are `out/native/drag.log` and `out/native/raw.log` in the main checkout. Copy their summary lines into `docs/results/C1.md`. `on_drag` reported moves and wheel events arrived, so the rules above apply.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -2950,8 +2948,17 @@ namespace nx.view
 test "drag orbits and wheel zooms" {
     let s = nx.app.State.new(.Native)
     let u = UiState {}
-    assert to_commands(s, u, .Drag { dx: 10.0, dy: 0.0 })[0] is .Orbit { .. }
-    assert to_commands(s, u, .Wheel { dy: -120.0 })[0] is .Zoom { .. }
+    track(mut u, .DragStart { x: 100.0, y: 100.0 })
+    assert to_commands(s, u, .Drag { x: 110.0, y: 100.0 })[0] is .Orbit { .. }
+    assert to_commands(s, u, .Wheel { dy: -36.0 })[0] is .Zoom { .. }
+}
+
+test "a second drag step orbits by the step, not by the total" {
+    let s = nx.app.State.new(.Native)
+    let u = UiState {}
+    track(mut u, .DragStart { x: 100.0, y: 100.0 })
+    track(mut u, .Drag { x: 110.0, y: 100.0 })
+    assert to_commands(s, u, .Drag { x: 112.0, y: 100.0 })[0] is .Orbit { dyaw: 0.01, .. }
 }
 
 test "click selects the hovered neuron" {
@@ -3128,7 +3135,7 @@ Remote packs on native: check whether `std` at v0.0.24 has an HTTP client (`bloo
 - If it has one: `Read` with an `http(s)://` URL uses it with a `Range` header and the same status and length rules as A6's bridge; verified chunks are written to `~/.cache/nx/<sha256>` and the native target sends `CacheGet` / `CachePut` / `CacheDelete` / `CacheList` against that directory, using the same `CacheIndex` policy (set `State.target` handling in B2 so cache requests go out when the pack URL is remote, on either target).
 - If it has none: native opens local packs; `docs/results/D1.md` records the gap with the API searched, and the owner question "fetch packs natively with a small Blood HTTP client over `std.net` TCP and TLS, or download packs with a CLI step" goes in the result file.
 
-Loop (`main.blood`), from the T7 spike: open the runner and window; each turn `r.next(mut st, shell, draw_fn, update_fn)` inside `provide { DiskPlatform }`; `update_fn` turns `ViewMsg` into commands with `to_commands`, applies them, runs `nx.app.update` for `Pump` and `Tick` messages, and schedules the next `Pump` and `Tick` with `cmds.after` from `Effects`. After each turn: if `state.rev` changed or the window size changed, `Resize` the state, `build_scene` with `POINT_BUDGET_NATIVE`, `render`, `replace_image`, `invalidate`; then, if the pointer moved, `hover_at`. The frame's size is the map slot's size in physical pixels, clamped by `Frame.resize` to 1280 x 720; a larger slot shows the upscaled image. Pointer coordinates are mapped from slot to frame pixels before `hover_at`.
+Loop (`main.blood`), from the T7 spike: open the runner and window; each turn `r.next(mut st, shell, draw_fn, update_fn)` inside `provide { DiskPlatform }`; `update_fn` turns `ViewMsg` into commands with `to_commands`, calls `nx.view.track`, applies them, runs `nx.app.update` for `Pump` and `Tick` messages, and schedules the next `Pump` and `Tick` with `cmds.after` from `Effects`. After each turn: if `state.rev` changed or the window size changed, `Resize` the state, `build_scene` with `POINT_BUDGET_NATIVE`, `render`, `replace_image`, `invalidate`; then, if the pointer moved, `hover_at`. The frame's size is the map slot's size in physical pixels, clamped by `Frame.resize` to 1280 x 720; a larger slot shows the upscaled image. Pointer coordinates are mapped from slot to frame pixels before `hover_at`.
 
 - [ ] **Step 0: Check that `v.image` scales**
 
@@ -3187,7 +3194,7 @@ Expected: bench prints its table with 294,912 points once all layers are loaded;
 
 - [ ] **Step 4: Package for the owner's laptop**
 
-Build `out/native/nx-native.tgz` (binary, `lib/`, a `README.txt` with the two commands below) and copy it to `/home/novusedge/Projects/blood-neurons/out/native/` as in T7 Step 5. The pack goes alongside as `out/native/pack-qwen3.5-4b-bf16.tgz` only if it is under 1 GB (laptop download rule); otherwise the owner question about pack hosting covers it. Commands for the owner: `LD_LIBRARY_PATH=./lib ./nx-native --pack ./qwen3.5-4b/bf16 --hud` and `LD_LIBRARY_PATH=./lib ./nx-native --pack ./qwen3.5-4b/bf16 --bench 300 --size 1280x720`. Do not run them on the laptop yourself.
+Build `out/native/nx-native.tgz` (binary and a `README.txt` with the two commands below; the laptop needs the AUR `wgpu-native` 29.0.1.1) and copy it to `/home/novusedge/Projects/blood-neurons/out/native/` as in T7 Step 5. The pack goes alongside as `out/native/pack-qwen3.5-4b-bf16.tgz` only if it is under 1 GB (laptop download rule); otherwise the owner question about pack hosting covers it. Commands for the owner: `./nx-native --pack ./qwen3.5-4b/bf16 --hud` and `./nx-native --pack ./qwen3.5-4b/bf16 --bench 300 --size 1280x720`. Do not run them on the laptop yourself.
 
 - [ ] **Step 5: Commit**
 
@@ -3222,7 +3229,7 @@ The wasm `Model` is `{ app: nx.app.State, ui: nx.view.UiState, scene: nx.app.Sce
 
 `update` on web handles `Pump` without the `Platform` service: the outbox is drained by JS through `nx_take_requests`, and `Pump` only applies the inbox (B2's `update` already does this; `pump` is the native-only path).
 
-`web/main.js` changes from the spike: use A6's `takeRequests` and `deliverReplies` with `new Bridge({ cache: new CacheApiCache('nx-v1') })`; requests are taken every frame in a microtask queued from `onFrame` (allocating inside `onFrame` detaches the frame views) and replies delivered as they resolve; keep one outstanding batch per kind of work at most `MAP_CONCURRENCY` fetches, as queued by the app (JS does not reorder or drop requests). Blit as in T6. Pointer input reaches Blood through the `View.surface` handlers (or the T6 fallback). `#map` stays outside scroll containers and the page clips with `overflow: hidden`: the spike only ever saw a zero slot clip.
+`web/main.js` changes from the spike: use A6's `takeRequests` and `deliverReplies` with `new Bridge({ cache: new CacheApiCache('nx-v1') })`; requests are taken every frame in a microtask queued from `onFrame` (allocating inside `onFrame` detaches the frame views) and replies delivered as they resolve; keep one outstanding batch per kind of work at most `MAP_CONCURRENCY` fetches, as queued by the app (JS does not reorder or drop requests). Blit as in T6. Pointer input reaches Blood through the `View.surface` handlers (or the T6 fallback). The input model is C1's, wired by `nx.view.draw`: `on_drag` owns press, drag and click, `on_input` takes moves and the wheel and passes `Down` and `Up`, and zoom uses the wheel with no held-key controls. The web `update` calls `to_commands` and then `nx.view.track`, as the native host does. `#map` stays outside scroll containers and the page clips with `overflow: hidden`: the spike only ever saw a zero slot clip.
 
 `scripts/web-serve.sh`: caddy serves `out/web` at `/` and `/data/packs` at `/packs/`, with `Range` support (caddy's file server handles it) and `Cache-Control: no-cache` on `registry.json` and `manifest.json`.
 
