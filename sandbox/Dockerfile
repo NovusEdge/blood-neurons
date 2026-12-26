@@ -6,6 +6,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libvulkan1 mesa-vulkan-drivers vulkan-tools \
       libwayland-dev libxcb1-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
       ffmpeg caddy python3 \
+      at-spi2-common fonts-freefont-ttf fonts-ipafont-gothic fonts-liberation fonts-noto-color-emoji \
+      fonts-tlwg-loma-otf fonts-unifont fonts-wqy-zenhei libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 \
+      libavahi-client3 libavahi-common-data libavahi-common3 libcups2t64 libfontenc1 libice6 libsm6 libunwind8 \
+      libxaw7 libxcomposite1 libxdamage1 libxfont2 libxkbfile1 libxmu6 libxmuu1 libxpm4 libxt6t64 x11-xkb-utils \
+      xauth xfonts-cyrillic xfonts-encodings xfonts-scalable xfonts-utils xserver-common xvfb \
     && ln -sf /usr/bin/clang-19 /usr/local/bin/clang && ln -sf /usr/bin/wasm-ld-19 /usr/local/bin/wasm-ld \
     && rm -rf /var/lib/apt/lists/*
 
@@ -21,6 +26,9 @@ ENV WGPU_URL=https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/w
 ENV WGPU_SHA256=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
 RUN set -eu; cd /tmp; curl -fsSL "$WGPU_URL" -o w.zip; echo "$WGPU_SHA256  w.zip" | sha256sum -c -; \
     mkdir -p /opt/wgpu-native; unzip -q w.zip -d /opt/wgpu-native; rm w.zip
+# Blood refuses an external package's include outside its root unless it is a system directory.
+RUN cp -r /opt/wgpu-native/include/webgpu /usr/local/include/ \
+    && cp /opt/wgpu-native/lib/libwgpu_native.so /usr/local/lib/ && ldconfig
 
 # uv 0.14.0
 ENV UV_URL=https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
@@ -40,5 +48,6 @@ ENV XDG_RUNTIME_DIR=/tmp
 # `sh -l` resets PATH from /etc/profile.
 RUN printf 'export PATH=/opt/blood:$PATH\n' > /etc/profile.d/blood.sh
 COPY wgpu-cc /usr/local/bin/wgpu-cc
-RUN chmod +x /usr/local/bin/wgpu-cc && mkdir -p /work
+COPY native-cc.sh /usr/local/bin/nx-cc
+RUN chmod +x /usr/local/bin/wgpu-cc /usr/local/bin/nx-cc && mkdir -p /work
 WORKDIR /work

@@ -9,6 +9,7 @@ blood --version | grep -q '0\.0\.23'
 blood pkg fetch
 blood check
 blood lint
-blood test
+# Tests of a package that depends on `ui` link its C, which needs the image's compiler wrapper.
+BLOOD_CC=/usr/local/bin/nx-cc blood test
 ( cd tools/py && uv sync --frozen && uv run pytest -q )
 if ls web/*_test.js >/dev/null 2>&1; then bun test web/; fi
