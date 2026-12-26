@@ -1,0 +1,136 @@
+namespace nx.formats
+
+fn load(path: str) -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    std.json.Value.parse_bytes(std.sys.Fs.read(path)?)?
+}
+
+fn dense_text() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("specs/fixtures/descriptor/dense_min.json")?
+}
+
+/// The error `parse_descriptor` gives for dense_min.json with `from` replaced by `to`.
+fn refusal(from: str, to: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let text = dense_text()?
+    let edited = text.replace(from, to)
+    // A replacement that matched nothing would test the unchanged file.
+    assert edited != text
+    let v = std.json.Value.parse(edited)?
+    try {
+        let _d = parse_descriptor(v)?
+        "accepted"
+    } catch {
+        DescriptorError.Missing { path } => "missing $path",
+        DescriptorError.Invalid { path, .. } => "invalid $path",
+        DescriptorError.Json { .. } => "json",
+        DescriptorError.HashMismatch => "hash",
+    }
+}
+
+fn kind_name(kind: MatchKind) -> str {
+    match kind {
+        .Exact => "exact",
+        .Marked => "marked",
+        .Blocked => "blocked",
+    }
+}
+
+test "dense fixture parses and every id maps to its address and back" {
+    provide { std.sys.Host } {
+        let d = parse_descriptor(load("specs/fixtures/descriptor/dense_min.json")?)?
+        assert d.neuron_count == 16u32
+        assert d.ranges.len() == 2u64
+        for layer in 0u32..2u32 {
+            for i in 0u32..8u32 {
+                let id = d.neuron_id(layer, 0u32, i) ?? 999u32
+                assert id == layer * 8u32 + i
+                let address = d.address_of(id) ?? (999u32, 999u32, 999u32)
+                assert address.0 == layer && address.1 == layer && address.2 == i
+            }
+        }
+        assert d.neuron_id(0u32, 0u32, 8u32).is_none()
+        assert d.neuron_id(2u32, 0u32, 0u32).is_none()
+        assert d.address_of(16u32).is_none()
+        assert d.label(9u32) == "L01 N0001"
+    }
+}
+
+test "experts are addressed and labelled by group" {
+    provide { std.sys.Host } {
+        let d = parse_descriptor(load("specs/fixtures/descriptor/moe_min.json")?)?
+        let id = d.neuron_id(1u32, 1u32, 2u32) ?? 999u32
+        assert id == 14u32
+        let address = d.address_of(id) ?? (999u32, 999u32, 999u32)
+        assert address.0 == 3u32 && address.1 == 1u32 && address.2 == 2u32
+        assert d.label(id) == "L01 E001 N0002"
+    }
+}
+
+test "hashes equal the Python reference" {
+    provide { std.sys.Host } {
+        let hashes = load("specs/fixtures/descriptor/hashes.json")?
+        for name in ["dense_min.json", "moe_min.json"] {
+            let v = load("specs/fixtures/descriptor/$name")?
+            let want = hashes.get(name)?.as_str() ?? ""
+            assert descriptor_hash(v)? == want
+        }
+    }
+}
+
+test "compare agrees with the Python reference" {
+    provide { std.sys.Host } {
+        let cases = load("specs/fixtures/descriptor/compare_cases.json")?
+        assert cases.len() > 0u64
+        for i in 0..cases.len() {
+            let c = cases.at(i)?
+            let a = parse_descriptor(c.get("a")?)?
+            let b = parse_descriptor(c.get("b")?)?
+            let got = compare(a, b)
+            let want = c.get("want")?
+            assert kind_name(got.kind) == (want.get("result")?.as_str() ?? "")
+            let fields = want.get("fields")?
+            assert got.fields.len() == fields.len()
+            for j in 0..got.fields.len() {
+                assert got.fields[j] == (fields.at(j)?.as_str() ?? "")
+            }
+        }
+    }
+}
+
+test "errors carry the path the reference reports" {
+    provide { std.sys.Host } {
+        // A gap before the second range.
+        assert refusal("\"id_base\": 8", "\"id_base\": 9")? == "invalid addressing.ranges[1]"
+        assert refusal("\"neuron_count\": 16", "\"neuron_count\": 17")?
+            == "invalid addressing.neuron_count"
+        assert refusal("\"vocab_size\": 32", "\"size\": 32")? == "missing tokenizer.vocab_size"
+        assert refusal("\"dtype\": \"f32\"", "\"dtype\": \"f32\", \"bits\": 32")?
+            == "invalid precision.bits"
+        assert refusal("\"hidden\": 8", "\"hidden\": 8.5")? == "invalid $.topology.hidden"
+        assert refusal("\"revision\": \"0", "\"revision\": \"A")? == "invalid identity.revision"
+        assert refusal("\"variant\": \"f32\"", "\"variant\": \"../f32\"")?
+            == "invalid identity.variant"
+        assert refusal("[\"mlp_act\"]", "[\"mlp_act\", \"logits\"]")? == "invalid sites[1]"
+        assert refusal("\"layers\": 2", "\"layers\": 3")? == "invalid topology.layer_specs"
+        assert refusal("\"layer\": 1", "\"layer\": 2")? == "invalid addressing.ranges[1].layer"
+    }
+}
+
+test "any minor of major 1 is read and nothing else" {
+    provide { std.sys.Host } {
+        assert refusal("nx.descriptor/1", "nx.descriptor/1.7")? == "accepted"
+        assert refusal("nx.descriptor/1", "nx.descriptor/2")? == "invalid schema"
+        assert refusal("nx.descriptor/1", "nx.descriptor/10")? == "invalid schema"
+        assert refusal("nx.descriptor/1", "nx.descriptor/1.01")? == "invalid schema"
+        // A later minor may add members inside meta.
+        assert refusal("\"licence\"", "\"note\": \"x\", \"licence\"")? == "accepted"
+    }
+}
+
+test "the Qwen3.5-4B descriptor parses and carries its own hash" {
+    provide { std.sys.Host } {
+        let v = load("descriptors/qwen3.5-4b/bf16.json")?
+        let d = parse_descriptor(v)?
+        assert d.neuron_count == 294_912u32
+        assert d.hash == descriptor_hash(v)?
+    }
+}
