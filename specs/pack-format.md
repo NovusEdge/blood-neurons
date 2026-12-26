@@ -33,7 +33,7 @@ Segment names are four decimal digits from `0000` with no gaps. A web pack is th
 | `format` | str | `"nx.pack"` |
 | `version` | int | 1 |
 | `min_reader` | int | lowest reader version that can read this pack |
-| `descriptor` | object | the model descriptor, as in `specs/descriptor.md` |
+| `descriptor` | object | the model descriptor, as in `specs/descriptor.md`, with its `meta.hash` |
 | `descriptor_hash` | str | SHA-256 of the canonical JSON of the descriptor without `meta.hash` |
 | `params` | object | ints `link_window`, `map_tokens_per_pole` (K), `map_links_per_direction` (M), `lod_grid`, `xy_scale`. M1 values: 4, 6, 6, 24, 65535 |
 | `lenses` | array | `{"id": int, "name": str, "kind": str, "score": str}`. `score` names what `lens_score` holds, empty when the lens has no score |
@@ -51,7 +51,9 @@ Hashes are SHA-256 as 64 lowercase hex characters.
 
 ## Segments and chunk entries
 
-A segment is at most 25,165,824 bytes (24 MiB), below the Cloudflare Pages file limit. A chunk lies entirely inside one segment. Chunks in a segment do not overlap.
+A segment is at most 25,165,824 bytes (24 MiB), below the Cloudflare Pages file limit. A chunk lies entirely inside one segment. Chunks in a segment do not overlap. Segments may contain bytes no chunk references; writers do not emit them.
+
+A block is the neurons of one (layer, group), which are contiguous ids by the descriptor's ordering rule. A block with two component kinds holds both descriptor ranges.
 
 | Member | Type | Meaning |
 |---|---|---|
@@ -70,7 +72,7 @@ A segment is at most 25,165,824 bytes (24 MiB), below the Cloudflare Pages file 
 | Kind | Code | Tier | Key | Count |
 |---|---|---|---|---|
 | `overview` | 1 | `overview` | `overview` | exactly one |
-| `map_layer` | 2 | `map` | `L{layer:02}`, or `L{layer:02}G{group:03}` for MoE | one per descriptor range |
+| `map_layer` | 2 | `map` | `L{layer:02}`, or `L{layer:02}G{group:03}` for MoE | one per block |
 | `detail_block` | 3 | `detail` | `D{first:010}` | covers every neuron id exactly once |
 | `vocab_block` | 4 | `detail` | `V{first:08}` | covers local ids exactly once |
 | `token_index` | 5 | `detail` | `T{first:08}` | covers local ids exactly once |
@@ -86,7 +88,7 @@ A chunk is identified by the SHA-256 of its stored bytes, and caches are keyed b
 ### Codecs
 
 - `none`: the stored bytes are the raw chunk, `length == raw_length`.
-- `zstd`: a single zstd frame whose header records the content size, which equals `raw_length`. A reader checks the recorded size before decompressing.
+- `zstd`: a single zstd frame whose header records the content size, which equals `raw_length`. A reader never allocates more than `raw_length` for a chunk.
 
 ## Raw chunk layout
 
@@ -115,7 +117,7 @@ Column data follows the directory in directory order, at ascending, non-overlapp
 
 ## Columns
 
-Symbols: R = number of descriptor ranges, n = neurons in the range of the chunk, K and M from `params`. The pad value for ids is `0xFFFFFFFF`. A reader requires the columns listed for a kind and ignores others.
+Symbols: R = number of blocks, n = neurons in the block of the chunk, K and M from `params`. The pad value for ids is `0xFFFFFFFF`. A reader requires the columns listed for a kind and ignores others.
 
 Pole codes are those of the canonical dataset (`specs/dataset.md`): 0 positive, 1 negative, 255 not pole-specific. Lens ids are those of `lenses`, and stat ids index `stats`.
 
@@ -125,18 +127,20 @@ Pole codes are those of the canonical dataset (`specs/dataset.md`): 0 positive, 
 
 | Column | Dtype | Length | Meaning |
 |---|---|---|---|
-| `r_supported` | u32 | R | neurons of the range with flag bit 0 or 1 set |
-| `r_bright` | u8 | R | mean `bright` of the range |
-| `lod_range` | u32 | Q | range index of the cell |
+| `r_supported` | u32 | R | neurons of the block with flag bit 0 or 1 set |
+| `r_bright` | u8 | R | mean `bright` of the block |
+| `lod_range` | u32 | Q | block index of the cell, counting blocks in id order |
 | `lod_x`, `lod_y` | u16 | Q | cell centre, scaled by `xy_scale` |
 | `lod_n` | u32 | Q | neurons in the cell |
 | `lod_b` | u8 | Q | mean `bright` of the cell |
 | `top_id` | u32 | B | the B = min(512, neuron count) brightest neurons, by brightness descending then id |
 | `top_b` | u8 | B | their brightness |
 
-The level of detail is a `lod_grid` x `lod_grid` grid per range. Only non-empty cells are stored, sorted by range, then y, then x. With G = `lod_grid` and S = `xy_scale`, in integer arithmetic: a neuron is in cell `cx = x * G // (S + 1)` (likewise `cy`), and the centre of cell `c` is `((2c + 1) * S + G) // (2G)`. A mean of n values is `(2 * sum + n) // (2n)`.
+The level of detail is a `lod_grid` x `lod_grid` grid per block. Only non-empty cells are stored, sorted by block, then y, then x. With G = `lod_grid` and S = `xy_scale`, in integer arithmetic: a neuron is in cell `cx = x * G // (S + 1)` (likewise `cy`), and the centre of cell `c` is `((2c + 1) * S + G) // (2G)`. A mean of n values is `(2 * sum + n) // (2n)`.
 
 ### `map_layer`
+
+Row `i` is the neuron `first id of the block + i`.
 
 | Column | Dtype | Length | Meaning |
 |---|---|---|---|
@@ -144,11 +148,11 @@ The level of detail is a `lod_grid` x `lod_grid` grid per range. Only non-empty 
 | `flags` | u8 | n | bit 0 positive pole supported, bit 1 negative pole supported, bit 2 present in the catalog |
 | `bright` | u8 | n | brightness |
 | `tok` | u32 | n x 2 x K | local token ids of the default lens at `(i*2 + pole)*K + rank`, padded |
-| `lnk` | u32 | n x 2 x M | linked neuron ids at `(i*2 + dir)*M + rank`; dir 0 forward (later layer), 1 backward; ranked by absolute weight, padded |
+| `lnk` | u32 | n x 2 x M | linked neuron ids at `(i*2 + dir)*M + rank`, padded; see below |
 | `lnk_w` | i8 | n x 2 x M | `round(127 * w / lnk_scale)`, signed, halves away from zero; 0 where `lnk` is the pad |
 | `lnk_scale` | f32 | 1 | largest absolute weight among the links of the chunk, 0 if it has none |
 
-Ties in absolute weight are broken by the linked neuron id, ascending.
+For neuron n, take every link row where n is the source or the target, from shards within `link_window` layers. The other neuron is the target or the source. Direction 0 holds links whose other neuron is in a later layer, direction 1 those whose other neuron is in an earlier layer. Links inside n's layer are left out of the map tier. Within a direction, rank by absolute weight descending, then by the other neuron's id ascending, then by link kind name.
 
 ### `detail_block`
 
@@ -159,7 +163,7 @@ Ties in absolute weight are broken by the linked neuron id, ascending.
 | `lens_id` | u8 | r | lens |
 | `lens_pole` | u8 | r | pole |
 | `lens_tok` | u32 | r | local token id |
-| `lens_score` | f32 | r | score, NaN when the lens has none |
+| `lens_score` | f32 | r | score; the quiet NaN `0x7FC00000` when the row has none |
 | `link_src` | u32 | l | neuron in this block |
 | `link_dst` | u32 | l | linked neuron, any id |
 | `link_w` | f32 | l | signed weight |
@@ -171,7 +175,7 @@ Ties in absolute weight are broken by the linked neuron id, ascending.
 Row order, so that a reader can find a neuron's rows by binary search:
 
 - lens rows by neuron, lens, pole, rank (rank is the row's position among the rows with the same first three);
-- link rows by source, then absolute weight descending;
+- link rows by source, then absolute weight descending, then `link_dst` ascending, then link kind name;
 - stat rows by neuron, stat id, pole.
 
 Blocks are contiguous neuron id ranges. Their size is the packer's choice (the target is 64-256 KB raw), so it is not in `params`: a reader finds the block of a neuron by binary search over the `D` keys, taking the last key whose first id is not above the neuron id.
@@ -201,9 +205,21 @@ Block boundaries follow the rule of `vocab_block`, with `index.block`.
 
 There is one posting per lens row. The postings of a token are sorted by lens, then the token's rank in that neuron's list, then neuron id, then pole.
 
-## Brightness
+## Derivation from `nx.dataset/1`
 
-`bright = floor(255 * min(1, steer_kl_max / p99) + 0.5)`, where `steer_kl_max` is the larger of the two poles' `steer_kl` and `p99` is the 99th percentile (linear interpolation) of `steer_kl_max` over all neurons of the model. It is 0 when `steer_kl` is absent or `p99` is 0. A dataset may define brightness differently and records that in `params`.
+A packer derives the pack from a canonical dataset (`specs/dataset.md`) by these rules.
+
+- **Default lens:** the lens named `steer`, else the lowest lens id.
+- **`tok`:** the default lens's rows of poles 0 and 1, the first K by rank. Rows of pole 255 are left out of the map tier.
+- **Flags:** bit 0 is set when the neuron's `supported_BH` value for pole 0 equals 1, bit 1 likewise for pole 1, and bit 2 when the neuron has any stat row other than `steer_kl`.
+- **Lens ids:** a packer refuses a dataset with more than 256 lenses. It copies lens ids unchanged when all are below 256. Otherwise it numbers the lenses 0, 1, 2 and so on in ascending order of dataset id, and `lenses` lists each under its pack id.
+- **Detail rows:** a detail block holds the lens rows and stat rows of its neurons, and the link rows whose source is one of its neurons.
+- **Map links:** the `lnk` rule under `map_layer`.
+- **Sources:** `sources` copies the dataset manifest's `sources`.
+
+### Brightness
+
+`bright = floor(255 * min(1, steer_kl_max / p99) + 0.5)`, where `steer_kl_max` is the largest of the neuron's `steer_kl` values and `p99` is the 99th percentile (linear interpolation) of `steer_kl_max` over the neurons that have at least one `steer_kl` row. It is 0 for a neuron without a `steer_kl` row, and for every neuron when `p99` is 0.
 
 ## Loading
 
@@ -228,7 +244,7 @@ There is one posting per lens row. The postings of a token are sorted by lens, t
 cd tools/py && uv run python -m nx_tools.validate_pack <pack dir>
 ```
 
-It prints one line per failure and exits 1, or prints a size table per tier and exits 0. It checks the manifest's canonical form and version members, the descriptor and its hash, every segment's size and hash, chunk order and placement, every chunk's hash, codec, header and kind, the columns, dtypes and lengths above, id ranges, block coverage, pad weights and row order. It does not recompute derived values (brightness, level of detail, quantized weights) from a dataset.
+It prints one line per failure and exits 1, or prints a size table per tier and exits 0. It checks the manifest's canonical form and version members, `default_lens`, the descriptor and its hashes, every segment's size and hash, chunk order and placement, every chunk's hash, codec, header and kind, the columns, dtypes and lengths above, id ranges, block coverage, pad weights, the number and order of `top_id`, the order of LOD cells and detail rows, and the order of each token's postings. It does not recompute derived values (brightness, level of detail, quantized weights) from a dataset.
 
 `specs/fixtures/pack/` holds `tiny_none` and `tiny_zstd`, built from the `dense_min` descriptor, and `bad/`, one defect each:
 
@@ -241,4 +257,4 @@ It prints one line per failure and exits 1, or prints a size table per tier and 
 
 ## Versioning
 
-`version` is bumped for an incompatible change. `min_reader` says which readers can still read the pack, so an additive change keeps it, and the old app ignores what it does not know.
+Readers decide by `min_reader` alone; `version` records the writer's format version and is at least `min_reader`. An incompatible change bumps `version` and `min_reader` together. An additive change keeps `min_reader`, and the old app ignores what it does not know.

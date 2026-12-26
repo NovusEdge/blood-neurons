@@ -170,16 +170,26 @@ def _validate(pack_dir, errors):
     if manifest["format"] != "nx.pack":
         errors.append(f"manifest.json: format is {manifest['format']!r}, expected 'nx.pack'")
     if manifest["version"] != 1:
-        errors.append(f"manifest.json: version {manifest['version']} is not 1")
+        errors.append(f"manifest.json: unknown version {manifest['version']}")
+    if manifest["version"] < manifest["min_reader"]:
+        errors.append(f"manifest.json: version {manifest['version']} is below min_reader {manifest['min_reader']}")
     if manifest["min_reader"] > READER_VERSION:
         errors.append(f"manifest.json: min_reader {manifest['min_reader']} is above this reader ({READER_VERSION})")
     descriptor = manifest["descriptor"]
     try:
         desc.validate(descriptor)
-        if manifest["descriptor_hash"] != descriptor_hash(descriptor):
+        digest = descriptor_hash(descriptor)
+        if manifest["descriptor_hash"] != digest:
             errors.append("manifest.json: descriptor_hash does not match the descriptor")
+        if descriptor["meta"].get("hash", digest) != digest:
+            errors.append("manifest.json: meta.hash does not match the descriptor")
     except Exception as e:
         errors.append(f"manifest.json: descriptor: {e}")
+    try:
+        if manifest["default_lens"] not in {lens["id"] for lens in manifest["lenses"]}:
+            errors.append(f"manifest.json: default_lens {manifest['default_lens']} is not in lenses")
+    except Exception as e:
+        errors.append(f"manifest.json: default_lens: {e}")
     _check_segments(pack_dir, manifest["segments"], errors)
     _check_layout(manifest, errors)
     _check_chunks(pack_dir, manifest, errors)
@@ -227,14 +237,19 @@ def _check_layout(manifest, errors):
 
 
 def map_keys(descriptor) -> dict:
-    """Map chunk key to the descriptor range it holds."""
+    """Map chunk key to (first neuron id, neuron count) of its block, in id order."""
     is_moe = any(spec["experts"] > 0 for spec in descriptor["topology"]["layer_specs"])
-    return {f"L{r['layer']:02d}" + (f"G{r['group']:03d}" if is_moe else ""): r
-            for r in descriptor["addressing"]["ranges"]}
+    blocks = {}
+    for r in descriptor["addressing"]["ranges"]:
+        key = f"L{r['layer']:02d}" + (f"G{r['group']:03d}" if is_moe else "")
+        first, count = blocks.get(key, (r["id_base"], 0))
+        blocks[key] = (first, count + r["count"])
+    return blocks
 
 
 def _check_chunks(pack_dir, manifest, errors):
-    ranges_by_key = map_keys(manifest["descriptor"])
+    blocks_by_key = map_keys(manifest["descriptor"])
+    ranks = {}  # (neuron, lens, pole, token) -> rank, filled by the detail blocks, which precede the token index
     spans = {"detail_block": [], "vocab_block": [], "token_index": []}
     seen = {name: set() for name in KINDS}
     for entry in manifest["chunks"]:
@@ -261,10 +276,10 @@ def _check_chunks(pack_dir, manifest, errors):
                     errors.append(f"chunk {key}: overview key must be 'overview'")
                 _check_overview(cols, manifest)
             elif kind == "map_layer":
-                if key not in ranges_by_key:
-                    errors.append(f"chunk {key}: no descriptor range for this key")
+                if key not in blocks_by_key:
+                    errors.append(f"chunk {key}: no descriptor block for this key")
                     continue
-                _check_map_layer(cols, manifest, ranges_by_key[key]["count"])
+                _check_map_layer(cols, manifest, blocks_by_key[key][1])
             else:
                 first, count = _column(cols, "ids", "<u4", 2).tolist()
                 prefix = {"detail_block": "D{:010d}", "vocab_block": "V{:08d}", "token_index": "T{:08d}"}[kind]
@@ -273,16 +288,17 @@ def _check_chunks(pack_dir, manifest, errors):
                 spans[kind].append((first, count))
                 if kind == "detail_block":
                     _check_detail(cols, manifest, first, count)
+                    _collect_ranks(cols, ranks)
                 elif kind == "vocab_block":
                     _check_vocab(cols, manifest, count)
                 else:
-                    _check_token_index(cols, manifest, count)
+                    _check_token_index(cols, manifest, first, count, ranks)
         except Exception as e:
             errors.append(f"chunk {key}: {rule}: {str(e).removeprefix(f'chunk {key}: ')}")
 
     if seen["overview"] != {"overview"}:
         errors.append("manifest.json: exactly one overview chunk is required")
-    missing = sorted(set(ranges_by_key) - seen["map_layer"])
+    missing = sorted(set(blocks_by_key) - seen["map_layer"])
     if missing:
         errors.append(f"manifest.json: map chunks missing: {missing}")
     _check_coverage("detail blocks", spans["detail_block"], manifest["descriptor"]["addressing"]["neuron_count"], errors)
@@ -344,22 +360,25 @@ def _check_neuron_ids(ids, manifest, name):
 
 
 def _check_overview(cols, manifest):
-    range_count = len(manifest["descriptor"]["addressing"]["ranges"])
-    _column(cols, "r_supported", "<u4", range_count)
-    _column(cols, "r_bright", "|u1", range_count)
+    block_count = len(map_keys(manifest["descriptor"]))
+    _column(cols, "r_supported", "<u4", block_count)
+    _column(cols, "r_bright", "|u1", block_count)
     lod_range = _column(cols, "lod_range", "<u4")
     cell_count = len(lod_range)
     lod_x = _column(cols, "lod_x", "<u2", cell_count)
     lod_y = _column(cols, "lod_y", "<u2", cell_count)
     _column(cols, "lod_n", "<u4", cell_count)
     _column(cols, "lod_b", "|u1", cell_count)
-    _require(bool((lod_range < range_count).all()), "column lod_range: no such range")
+    _require(bool((lod_range < block_count).all()), "column lod_range: no such block")
     cells = list(zip(lod_range.tolist(), lod_y.tolist(), lod_x.tolist()))
-    _require(cells == sorted(set(cells)), "lod cells must be unique and sorted by range, y, x")
+    _require(cells == sorted(set(cells)), "lod cells must be unique and sorted by block, y, x")
     top_id = _column(cols, "top_id", "<u4")
-    _column(cols, "top_b", "|u1", len(top_id))
-    _require(len(top_id) <= TOP_LIMIT, f"column top_id: more than {TOP_LIMIT} rows")
+    top_b = _column(cols, "top_b", "|u1", len(top_id))
+    top_count = min(TOP_LIMIT, manifest["descriptor"]["addressing"]["neuron_count"])
+    _require(len(top_id) == top_count, f"column top_id: {len(top_id)} rows, expected {top_count}")
     _check_neuron_ids(top_id, manifest, "top_id")
+    ranking = [(-brightness, nid) for brightness, nid in zip(top_b.tolist(), top_id.tolist())]
+    _require(ranking == sorted(set(ranking)), "column top_id: not ordered by brightness, then id")
 
 
 def _check_map_layer(cols, manifest, n):
@@ -399,7 +418,8 @@ def _check_detail(cols, manifest, first, count):
     link_src = _column(cols, "link_src", "<u4")
     link_dst = _column(cols, "link_dst", "<u4", len(link_src))
     link_w = _column(cols, "link_w", "<f4", len(link_src))
-    _check_block_rows(link_src, first, count, "link_src", (link_src.tolist(), (-np.abs(link_w)).tolist()))
+    _check_block_rows(link_src, first, count, "link_src",
+                      (link_src.tolist(), (-np.abs(link_w)).tolist(), link_dst.tolist()))
     _check_neuron_ids(link_dst, manifest, "link_dst")
 
     stat_nid = _column(cols, "stat_nid", "<u4")
@@ -422,7 +442,16 @@ def _check_vocab(cols, manifest, count):
         text[start:end].decode("utf-8")
 
 
-def _check_token_index(cols, manifest, count):
+def _collect_ranks(cols, ranks):
+    """A row's rank is its position among the rows with the same neuron, lens and pole."""
+    previous, rank = None, 0
+    for nid, lens, pole, token in zip(*(cols[c].tolist() for c in ("lens_nid", "lens_id", "lens_pole", "lens_tok"))):
+        rank = rank + 1 if (nid, lens, pole) == previous else 0
+        previous = (nid, lens, pole)
+        ranks.setdefault((nid, lens, pole, token), rank)
+
+
+def _check_token_index(cols, manifest, first, count, ranks):
     offsets = _column(cols, "post_off", "<u4", count + 1).tolist()
     post_nid = _column(cols, "post_nid", "<u4")
     post_lens = _column(cols, "post_lens", "|u1", len(post_nid))
@@ -432,5 +461,10 @@ def _check_token_index(cols, manifest, count):
     lens_ids = post_lens.tolist()
     _require(set(lens_ids) <= {lens["id"] for lens in manifest["lenses"]}, "column post_lens: unknown lens")
     _require(set(post_pole.tolist()) <= set(POLES), "column post_pole: unknown pole code")
-    for start, end in zip(offsets, offsets[1:]):
-        _require(lens_ids[start:end] == sorted(lens_ids[start:end]), "column post_lens: postings of a token must be sorted by lens")
+    postings = list(zip(post_nid.tolist(), lens_ids, post_pole.tolist()))
+    for token, (start, end) in enumerate(zip(offsets, offsets[1:]), first):
+        keys = []
+        for nid, lens, pole in postings[start:end]:
+            _require((nid, lens, pole, token) in ranks, f"column post_nid: no lens row for the posting of neuron {nid}")
+            keys.append((lens, ranks[nid, lens, pole, token], nid, pole))
+        _require(keys == sorted(keys), "column post_nid: postings of a token must be sorted by lens, rank, neuron, pole")

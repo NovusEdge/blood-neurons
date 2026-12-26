@@ -41,7 +41,7 @@ def _link_rows():
         weight = (i + 1) / 10
         rows.append((i, PER_RANGE + i, weight if i % 2 == 0 else -weight))
         rows.append((i, PER_RANGE + (i + 1) % PER_RANGE, -weight / 2))
-    return sorted(rows, key=lambda r: (r[0], -abs(r[2])))
+    return sorted(rows, key=lambda r: (r[0], -abs(r[2]), r[1]))
 
 
 def _stat_rows():
