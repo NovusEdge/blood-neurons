@@ -1,0 +1,36 @@
+{
+  "schema": "nx.descriptor/1",
+  "identity": {
+    "repo": "nx/moe-min",
+    "revision": "0000000000000000000000000000000000000000",
+    "base_model": "moe-min",
+    "variant": "f32"
+  },
+  "precision": { "dtype": "f32" },
+  "tokenizer": {
+    "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "vocab_size": 32
+  },
+  "topology": {
+    "layers": 2,
+    "hidden": 8,
+    "layer_specs": [
+      { "kinds": ["full_attention", "mlp"], "mlp_width": 0, "experts": 2, "expert_width": 4, "activation": "silu_gated" },
+      { "kinds": ["full_attention", "mlp"], "mlp_width": 0, "experts": 2, "expert_width": 4, "activation": "silu_gated" }
+    ]
+  },
+  "addressing": {
+    "neuron_count": 16,
+    "ranges": [
+      { "kind": "mlp", "layer": 0, "group": 0, "count": 4, "id_base": 0 },
+      { "kind": "mlp", "layer": 0, "group": 1, "count": 4, "id_base": 4 },
+      { "kind": "mlp", "layer": 1, "group": 0, "count": 4, "id_base": 8 },
+      { "kind": "mlp", "layer": 1, "group": 1, "count": 4, "id_base": 12 }
+    ]
+  },
+  "sites": ["mlp_act"],
+  "meta": {
+    "licence": "apache-2.0",
+    "hash": "d27094fc2d868684bcc82d7c60c62702ba30ce7e7ab4a73d1ed8b4b260fda70f"
+  }
+}
