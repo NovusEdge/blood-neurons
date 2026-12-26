@@ -59,7 +59,12 @@ fn PackWriter.flush(mut w: PackWriter) {
     w.segments.push((segment_path(w.segments.len()), full))
 }
 
-pub fn PackWriter.finish(move w: PackWriter, base: ManifestBase) -> PackFiles fails { PackError } {
+/// `dataset` is the (repo, revision) of the dataset the pack was built from.
+pub fn PackWriter.finish(
+    move w: PackWriter,
+    base: ManifestBase,
+    dataset: Option<(str, str)> = .None,
+) -> PackFiles fails { PackError } {
     w.flush()
     let (_, descriptor_hash) = checked_descriptor(base.descriptor_json)?
     w.chunks.sort_by { (a: ChunkEntry, b: ChunkEntry) -> std.Ordering =>
@@ -76,7 +81,7 @@ pub fn PackWriter.finish(move w: PackWriter, base: ManifestBase) -> PackFiles fa
             fail PackError.Manifest { why: "duplicate chunk key ${w.chunks[i].key}" }
         }
     }
-    let document = manifest_value(base, descriptor_hash, w.segments, w.chunks)
+    let document = manifest_value(base, dataset, descriptor_hash, w.segments, w.chunks)
     let manifest = try { nx.formats.canonical_json(document)? } catch {
         e => fail PackError.Manifest { why: e.why },
     }
@@ -106,6 +111,7 @@ fn string_list(xs: [str]) -> std.json.Value {
 
 fn manifest_value(
     base: ManifestBase,
+    dataset: Option<(str, str)>,
     descriptor_hash: str,
     segments: [(str, Vec<u8>)],
     chunks: [ChunkEntry],
@@ -134,6 +140,12 @@ fn manifest_value(
     doc.put("chunks", chunks_value(chunks))
     doc.put("sources", sources_value(base.sources))
     doc.put("notices", string_list(base.notices))
+    if dataset is .Some((repo, revision)) {
+        let o = Obj.new()
+        o.text("repo", repo)
+        o.text("revision", revision)
+        doc.put("dataset", o.value())
+    }
     doc.value()
 }
 

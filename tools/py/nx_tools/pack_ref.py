@@ -260,7 +260,7 @@ def map_keys(descriptor) -> dict:
 
 def _check_chunks(pack_dir, manifest, errors):
     blocks_by_key = map_keys(manifest["descriptor"])
-    ranks = {}  # (neuron, lens, pole, token) -> rank, filled by the detail blocks, which precede the token index
+    ranks = _Ranks()  # filled by the detail blocks, which precede the token index
     spans = {"detail_block": [], "vocab_block": [], "token_index": []}
     seen = {name: set() for name in KINDS}
     for entry in manifest["chunks"]:
@@ -461,13 +461,39 @@ def _check_vocab(cols, manifest, count):
         text[start:end].decode("utf-8")
 
 
+def _posting_keys(token, nid, lens, pole):
+    """One sortable u64 per (local token, neuron, lens, pole). Token and neuron ids are below 2^24."""
+    return ((token.astype(np.uint64) << np.uint64(40)) | (nid.astype(np.uint64) << np.uint64(16))
+            | (lens.astype(np.uint64) << np.uint64(8)) | pole.astype(np.uint64))
+
+
+class _Ranks:
+    """The rank of every lens row in numpy arrays: as a dict, the real pack's 45 million rows exceed 8 GB."""
+
+    def __init__(self):
+        self.keys, self.values = [], []
+        self.table = None
+
+    def sorted(self):
+        if self.table is None:
+            keys = np.concatenate([np.empty(0, np.uint64), *self.keys])
+            values = np.concatenate([np.empty(0, np.uint32), *self.values])
+            self.keys, self.values = [], []
+            # Stable, so a repeated token is found at its first rank.
+            order = np.argsort(keys, kind="stable")
+            self.table = keys[order], values[order]
+        return self.table
+
+
 def _collect_ranks(cols, ranks):
     """A row's rank is its position among the rows with the same neuron, lens and pole."""
-    previous, rank = None, 0
-    for nid, lens, pole, token in zip(*(cols[c].tolist() for c in ("lens_nid", "lens_id", "lens_pole", "lens_tok"))):
-        rank = rank + 1 if (nid, lens, pole) == previous else 0
-        previous = (nid, lens, pole)
-        ranks.setdefault((nid, lens, pole, token), rank)
+    nid, lens, pole, token = (cols[c] for c in ("lens_nid", "lens_id", "lens_pole", "lens_tok"))
+    starts_run = np.ones(len(nid), bool)
+    starts_run[1:] = (nid[1:] != nid[:-1]) | (lens[1:] != lens[:-1]) | (pole[1:] != pole[:-1])
+    starts = np.flatnonzero(starts_run)
+    rank = np.arange(len(nid)) - np.repeat(starts, np.diff(starts, append=len(nid)))
+    ranks.keys.append(_posting_keys(token, nid, lens, pole))
+    ranks.values.append(rank.astype(np.uint32))
 
 
 def _check_token_index(cols, manifest, first, count, ranks):
@@ -480,10 +506,14 @@ def _check_token_index(cols, manifest, first, count, ranks):
     lens_ids = post_lens.tolist()
     _require(set(lens_ids) <= {lens["id"] for lens in manifest["lenses"]}, "column post_lens: unknown lens")
     _require(set(post_pole.tolist()) <= set(POLES), "column post_pole: unknown pole code")
-    postings = list(zip(post_nid.tolist(), lens_ids, post_pole.tolist()))
-    for token, (start, end) in enumerate(zip(offsets, offsets[1:]), first):
-        keys = []
-        for nid, lens, pole in postings[start:end]:
-            _require((nid, lens, pole, token) in ranks, f"column post_nid: no lens row for the posting of neuron {nid}")
-            keys.append((lens, ranks[nid, lens, pole, token], nid, pole))
-        _require(keys == sorted(keys), "column post_nid: postings of a token must be sorted by lens, rank, neuron, pole")
+    token = np.repeat(np.arange(first, first + count), np.diff(offsets))
+    keys = _posting_keys(token, post_nid, post_lens, post_pole)
+    table_keys, table_ranks = ranks.sorted()
+    at = np.searchsorted(table_keys, keys)
+    found = at < len(table_keys)
+    found[found] = table_keys[at[found]] == keys[found]
+    if not found.all():
+        raise ValueError(f"column post_nid: no lens row for the posting of neuron {post_nid[~found][0]}")
+    order = np.lexsort((post_pole, post_nid, table_ranks[at], post_lens, token))
+    _require(bool((order == np.arange(len(order))).all()),
+             "column post_nid: postings of a token must be sorted by lens, rank, neuron, pole")
