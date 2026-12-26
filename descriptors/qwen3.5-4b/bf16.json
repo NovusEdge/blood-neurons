@@ -1,0 +1,583 @@
+{
+  "schema": "nx.descriptor/1",
+  "identity": {
+    "repo": "Qwen/Qwen3.5-4B",
+    "revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+    "base_model": "qwen3.5-4b",
+    "variant": "bf16"
+  },
+  "precision": {
+    "dtype": "bf16"
+  },
+  "tokenizer": {
+    "hash": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",
+    "vocab_size": 248320
+  },
+  "topology": {
+    "layers": 32,
+    "hidden": 2560,
+    "layer_specs": [
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "full_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "full_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "full_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "full_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "full_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "full_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "full_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "linear_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      },
+      {
+        "kinds": [
+          "full_attention",
+          "mlp"
+        ],
+        "mlp_width": 9216,
+        "experts": 0,
+        "expert_width": 0,
+        "activation": "silu_gated"
+      }
+    ]
+  },
+  "addressing": {
+    "neuron_count": 294912,
+    "ranges": [
+      {
+        "kind": "mlp",
+        "layer": 0,
+        "group": 0,
+        "count": 9216,
+        "id_base": 0
+      },
+      {
+        "kind": "mlp",
+        "layer": 1,
+        "group": 0,
+        "count": 9216,
+        "id_base": 9216
+      },
+      {
+        "kind": "mlp",
+        "layer": 2,
+        "group": 0,
+        "count": 9216,
+        "id_base": 18432
+      },
+      {
+        "kind": "mlp",
+        "layer": 3,
+        "group": 0,
+        "count": 9216,
+        "id_base": 27648
+      },
+      {
+        "kind": "mlp",
+        "layer": 4,
+        "group": 0,
+        "count": 9216,
+        "id_base": 36864
+      },
+      {
+        "kind": "mlp",
+        "layer": 5,
+        "group": 0,
+        "count": 9216,
+        "id_base": 46080
+      },
+      {
+        "kind": "mlp",
+        "layer": 6,
+        "group": 0,
+        "count": 9216,
+        "id_base": 55296
+      },
+      {
+        "kind": "mlp",
+        "layer": 7,
+        "group": 0,
+        "count": 9216,
+        "id_base": 64512
+      },
+      {
+        "kind": "mlp",
+        "layer": 8,
+        "group": 0,
+        "count": 9216,
+        "id_base": 73728
+      },
+      {
+        "kind": "mlp",
+        "layer": 9,
+        "group": 0,
+        "count": 9216,
+        "id_base": 82944
+      },
+      {
+        "kind": "mlp",
+        "layer": 10,
+        "group": 0,
+        "count": 9216,
+        "id_base": 92160
+      },
+      {
+        "kind": "mlp",
+        "layer": 11,
+        "group": 0,
+        "count": 9216,
+        "id_base": 101376
+      },
+      {
+        "kind": "mlp",
+        "layer": 12,
+        "group": 0,
+        "count": 9216,
+        "id_base": 110592
+      },
+      {
+        "kind": "mlp",
+        "layer": 13,
+        "group": 0,
+        "count": 9216,
+        "id_base": 119808
+      },
+      {
+        "kind": "mlp",
+        "layer": 14,
+        "group": 0,
+        "count": 9216,
+        "id_base": 129024
+      },
+      {
+        "kind": "mlp",
+        "layer": 15,
+        "group": 0,
+        "count": 9216,
+        "id_base": 138240
+      },
+      {
+        "kind": "mlp",
+        "layer": 16,
+        "group": 0,
+        "count": 9216,
+        "id_base": 147456
+      },
+      {
+        "kind": "mlp",
+        "layer": 17,
+        "group": 0,
+        "count": 9216,
+        "id_base": 156672
+      },
+      {
+        "kind": "mlp",
+        "layer": 18,
+        "group": 0,
+        "count": 9216,
+        "id_base": 165888
+      },
+      {
+        "kind": "mlp",
+        "layer": 19,
+        "group": 0,
+        "count": 9216,
+        "id_base": 175104
+      },
+      {
+        "kind": "mlp",
+        "layer": 20,
+        "group": 0,
+        "count": 9216,
+        "id_base": 184320
+      },
+      {
+        "kind": "mlp",
+        "layer": 21,
+        "group": 0,
+        "count": 9216,
+        "id_base": 193536
+      },
+      {
+        "kind": "mlp",
+        "layer": 22,
+        "group": 0,
+        "count": 9216,
+        "id_base": 202752
+      },
+      {
+        "kind": "mlp",
+        "layer": 23,
+        "group": 0,
+        "count": 9216,
+        "id_base": 211968
+      },
+      {
+        "kind": "mlp",
+        "layer": 24,
+        "group": 0,
+        "count": 9216,
+        "id_base": 221184
+      },
+      {
+        "kind": "mlp",
+        "layer": 25,
+        "group": 0,
+        "count": 9216,
+        "id_base": 230400
+      },
+      {
+        "kind": "mlp",
+        "layer": 26,
+        "group": 0,
+        "count": 9216,
+        "id_base": 239616
+      },
+      {
+        "kind": "mlp",
+        "layer": 27,
+        "group": 0,
+        "count": 9216,
+        "id_base": 248832
+      },
+      {
+        "kind": "mlp",
+        "layer": 28,
+        "group": 0,
+        "count": 9216,
+        "id_base": 258048
+      },
+      {
+        "kind": "mlp",
+        "layer": 29,
+        "group": 0,
+        "count": 9216,
+        "id_base": 267264
+      },
+      {
+        "kind": "mlp",
+        "layer": 30,
+        "group": 0,
+        "count": 9216,
+        "id_base": 276480
+      },
+      {
+        "kind": "mlp",
+        "layer": 31,
+        "group": 0,
+        "count": 9216,
+        "id_base": 285696
+      }
+    ]
+  },
+  "sites": [
+    "resid_pre",
+    "resid_post",
+    "mlp_in",
+    "mlp_act",
+    "mlp_out",
+    "attn_pattern"
+  ],
+  "meta": {
+    "licence": "apache-2.0",
+    "hash": "2617b7b1aa8981ce69cce99b8b56bec4e7849ca5777b9cbb0dc9dd7ba2fa483f"
+  }
+}

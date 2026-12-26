@@ -59,6 +59,8 @@ def _is_lower_hex(s: str, length: int) -> bool:
 
 
 def validate(d: dict) -> None:
+    # Whatever passes here must also be hashable, or the failure surfaces later in descriptor_hash.
+    _check_canonical(d)
     if _need(d, "schema", str) != SCHEMA:
         raise ValueError("schema: unknown descriptor schema")
     for p in ("identity.repo", "identity.base_model", "identity.variant", "precision.dtype", "tokenizer.hash", "meta.licence"):
