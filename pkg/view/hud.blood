@@ -1,0 +1,24 @@
+namespace nx.view
+
+priv fn draw_hud(s: nx.app.State, u: UiState, mut v: ui.View<ViewMsg>) {
+    let box_style = surface_style(mut v)
+    let lines = hud_lines(s, u)
+    v.col("hud_at", ui.Box { w: .Fill, h: .Fill, justify: .End }, |mut v| {
+        v.col("hud", ui.Box { w: .Hug, gap: 2.0, style: box_style }, |mut v| {
+            for i in 0..lines.len() { v.label(lines[i]) }
+        })
+    })
+}
+
+fn hud_lines(s: nx.app.State, u: UiState) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let frame_ms = if u.fps > 0.0 { 1000.0 / u.fps } else { 0.0 }
+    out.push("frame $frame_ms ms")
+    out.push("points ${u.points}")
+    let loaded = 0u64
+    for slot in s.map_slots { if slot == .Ready { loaded += 1u64 } }
+    out.push("map chunks $loaded of ${s.map_slots.len()}")
+    out.push("cache ${s.cache.total} bytes")
+    if !s.log.is_empty() { out.push(s.log[s.log.len() - 1u64].clone()) }
+    out
+}

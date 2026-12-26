@@ -46,9 +46,14 @@ pub struct State {
     selected: Option<u32>,
     pointer: Option<(f32, f32)>,
     query: str,
+    /// Neurons found by the current search, best first.
     hits: Vec<u32>,
+    /// For each hit, the local id of the token it matched through.
     search_tokens: Vec<u32>,
+    hit_tiers: Vec<nx.search.Tier>,
     search_wait: bool,
+    /// The query's tokens while their index blocks load.
+    matched: Option<Vec<nx.search.TokenMatch>>,
     engine: EngineState,
     recorded: Option<nx.engine.Recorded>,
     highlight: Vec<(u32, f32)>,
@@ -90,7 +95,9 @@ pub fn State.new(target: Target) -> State {
         query: "",
         hits: Vec.new(),
         search_tokens: Vec.new(),
+        hit_tiers: Vec.new(),
         search_wait: false,
+        matched: .None,
         engine: EngineState.None,
         recorded: .None,
         highlight: Vec.new(),
@@ -111,6 +118,12 @@ pub fn State.ready(s: State) -> bool {
 pub fn State.detail_for(s: State, id: u32) -> Option<view nx.pack.DetailBlock> {
     let .Some(first) = s.detail_first(id) else { return .None }
     s.details.get_view(first)
+}
+
+/// Whether the detail block of neuron `id` is on its way, failed, or held.
+pub fn State.detail_status(s: State, id: u32) -> Slot {
+    let .Some(first) = s.detail_first(id) else { return Slot.Absent }
+    s.detail_slots.lookup(first) ?? Slot.Absent
 }
 
 /// The loaded map chunk holding neuron `id`, and the neuron's row in it.

@@ -1,0 +1,229 @@
+namespace nx.view
+
+const TINY: str = "specs/fixtures/pack/tiny_zstd"
+const VW: f32 = 1280.0
+const VH: f32 = 720.0
+
+/// The UI in a headless window, recording the messages its input produced.
+struct Harness { s: nx.app.State, u: UiState, got: Vec<ViewMsg> }
+
+fn harness_draw(a: Harness, mut v: ui.View<ViewMsg>) { draw(a.s, a.u, .Surface, mut v) }
+
+fn harness_on(mut a: Harness, move m: ViewMsg, move cmds: ui.Cmds<ViewMsg>) -> ui.Cmds<ViewMsg> {
+    track(mut a.u, m)
+    a.got.push(move m)
+    cmds
+}
+
+fn send(mut w: ui.Scene<ViewMsg>, mut a: Harness, move ev: ui.Input) {
+    w.input_serial_with(mut a, ev, 1u64, harness_draw, harness_on)
+}
+
+fn frame(mut w: ui.Scene<ViewMsg>, a: Harness) {
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(a, mut sh, ui.OutlineText {}, harness_draw)
+}
+
+fn kinds(got: [ViewMsg]) -> str {
+    let out: Vec<str> = Vec.new()
+    for i in 0..got.len() {
+        out.push(match got[i] {
+            .Pointer { .. } => "pointer",
+            .DragStart { .. } => "start",
+            .Drag { .. } => "drag",
+            .Click => "click",
+            .Wheel { .. } => "wheel",
+            .Draft { .. } => "draft",
+            .Cmd { c } => match c {
+                .Zoom { .. } => "zoom",
+                .Search { .. } => "search",
+                _ => "cmd",
+            },
+            _ => "other",
+        })
+    }
+    std.text.join(out, " ")
+}
+
+/// Answers every queued request from the tiny pack.
+fn load(mut s: nx.app.State) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for _ in 0..50 {
+        if s.outbox.is_empty() { return }
+        let requests = std.mem.take(mut s.outbox)
+        for r in requests {
+            match r {
+                .Read { id, url, offset, length } => {
+                    let all = std.sys.Fs.read(url.replace(s.pack_url, TINY))?
+                    let data = if length == 0u64 { all } else { all.slice(offset, offset + length) }
+                    s.inbox.push(nx.app.Reply { id, status: .Ok, data })
+                }
+                _ => {},
+            }
+        }
+        let _ = nx.app.update(mut s, .Pump)
+    }
+}
+
+fn opened() -> nx.app.State needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = nx.app.State.new(.Native)
+    let _ = nx.app.apply(mut s, .OpenPack { url: "pack://t" })
+    load(mut s)?
+    s
+}
+
+test "drag orbits and wheel zooms" {
+    let s = nx.app.State.new(.Native)
+    let u = UiState {}
+    track(mut u, .DragStart { x: 100.0, y: 100.0 })
+    assert to_commands(s, u, .Drag { x: 110.0, y: 100.0 })[0] is .Orbit { .. }
+    let zoom = to_commands(s, u, .Wheel { dy: -36.0 })[0]
+    assert zoom is .Zoom { factor } && factor < 1.0              // wheel up zooms in
+}
+
+test "the + key and button zoom in, - zooms out" {
+    assert zoom_step(true) is .Zoom { factor: near } && near < 1.0
+    assert zoom_step(false) is .Zoom { factor: far } && far > 1.0
+}
+
+test "a second drag step orbits by the step, not by the total" {
+    let s = nx.app.State.new(.Native)
+    let u = UiState {}
+    track(mut u, .DragStart { x: 100.0, y: 100.0 })
+    track(mut u, .Drag { x: 110.0, y: 100.0 })
+    assert to_commands(s, u, .Drag { x: 112.0, y: 100.0 })[0] is .Orbit { dyaw, .. } && dyaw == 0.01
+}
+
+test "click selects the hovered neuron" {
+    let s = nx.app.State.new(.Native)
+    s.hover = .Some(42u32)
+    let c = to_commands(s, UiState {}, .Click)
+    assert c[0] is .Select { id: .Some(42u32) }
+}
+
+test "a hit or link flies to the neuron before selecting it" {
+    let c = to_commands(nx.app.State.new(.Native), UiState {}, .PickNeuron { id: 7u32 })
+    assert c.len() == 2u64
+    assert c[0] is .FlyToNeuron { id: 7u32 }
+    assert c[1] is .Select { id: .Some(7u32) }
+}
+
+test "the model picker opens the pack beside the registry" {
+    let u = UiState { registry_url: "https://host.example/r/registry.json?v=a/b" }
+    u.registry.push(nx.app.RegistryEntry { name: "m", variant: "v", descriptor_hash: "", neurons: 1u32, pack: "p/bf16/" })
+    let c = to_commands(nx.app.State.new(.Native), u, .PickModel { i: 0u32 })
+    assert c[0] is .OpenPack { url } && url == "https://host.example/r/p/bf16/"
+    assert to_commands(nx.app.State.new(.Native), u, .PickModel { i: 1u32 }).is_empty()
+}
+
+test "draw does not trap in any phase" {
+    let s = nx.app.State.new(.Native)
+    let v = ui.View.empty<ViewMsg>(800.0, 600.0)
+    draw(s, UiState {}, .Surface, mut v)
+    assert v.node_count() > 0u64
+
+    s.phase = nx.app.Phase.Error { message: "this pack needs a newer app" }
+    let failed = ui.View.empty<ViewMsg>(800.0, 600.0)
+    draw(s, UiState { hud: true }, .Surface, mut failed)
+    assert failed.node_count() > 0u64
+}
+
+test "a selected neuron draws its panel before and after its detail block" {
+    provide { std.sys.Host } {
+        let s = opened()?
+        let _ = nx.app.apply(mut s, .Select { id: .Some(0u32) })
+        let loading = ui.View.empty<ViewMsg>(VW, VH)
+        draw(s, UiState {}, .Surface, mut loading)
+        load(mut s)?
+        let loaded = ui.View.empty<ViewMsg>(VW, VH)
+        draw(s, UiState { hud: true }, .Surface, mut loaded)
+        assert loading.node_count() > 0u64
+        assert loaded.node_count() > loading.node_count()
+    }
+}
+
+test "a long drag on the map orbits and does not click; a press that stays does" {
+    provide { std.sys.Host } {
+        let a = Harness { s: opened()?, u: UiState {}, got: Vec.new() }
+        let w = ui.Scene.open<ViewMsg>(256u64, VW, VH)
+        w.prefer(.Instant)
+        frame(mut w, a)
+
+        send(mut w, mut a, .Down { x: 400.0, y: 300.0 })
+        send(mut w, mut a, .Move { x: 460.0, y: 300.0 })
+        send(mut w, mut a, .Up { x: 460.0, y: 300.0 })
+        assert kinds(a.got).contains("drag")
+        assert !kinds(a.got).contains("click")
+        assert a.got[0u64] is .DragStart { x, y } && x == 400.0 && y == 300.0 - TOPBAR_H
+
+        a.got.clear()
+        send(mut w, mut a, .Down { x: 400.0, y: 300.0 })
+        send(mut w, mut a, .Up { x: 403.0, y: 300.0 })
+        assert kinds(a.got).contains("click")
+    }
+}
+
+test "the map reports the pointer from its own corner, under a tooltip too" {
+    provide { std.sys.Host } {
+        let a = Harness { s: opened()?, u: UiState {}, got: Vec.new() }
+        let _ = nx.app.apply(mut a.s, .Hover { id: .Some(3u32) })
+        let _ = nx.app.apply(mut a.s, .PointerAt { x: 500.0, y: 200.0 })
+        load(mut a.s)?
+        let w = ui.Scene.open<ViewMsg>(256u64, VW, VH)
+        w.prefer(.Instant)
+        frame(mut w, a)
+        send(mut w, mut a, .Move { x: 400.0, y: 300.0 })
+        send(mut w, mut a, .Wheel { x: 400.0, y: 300.0, dy: -36.0 })
+        assert kinds(a.got) == "pointer wheel"
+        assert a.got[0u64] is .Pointer { x, y } && x == 400.0 && y == 300.0 - TOPBAR_H
+    }
+}
+
+test "+ zooms from the window and types into the focused search field" {
+    provide { std.sys.Host } {
+        let a = Harness { s: opened()?, u: UiState {}, got: Vec.new() }
+        let w = ui.Scene.open<ViewMsg>(256u64, VW, VH)
+        w.prefer(.Instant)
+        frame(mut w, a)
+        send(mut w, mut a, .Key { key: .Char { ch: '+' }, mods: ui.Mods { shift: true } })
+        assert kinds(a.got) == "zoom"
+
+        a.got.clear()
+        send(mut w, mut a, .Focus { id: ui.key("app").child("topbar").child("search") })
+        frame(mut w, a)
+        send(mut w, mut a, .Key { key: .Char { ch: '-' } })
+        frame(mut w, a)
+        send(mut w, mut a, .Key { key: .Enter })
+        assert kinds(a.got) == "draft search"
+        assert a.got[1u64] is .Cmd { c } && c is .Search { query } && query == "-"
+    }
+}
+
+test "the tooltip shows the chosen lens once its detail arrives, and says so until then" {
+    provide { std.sys.Host } {
+        let s = opened()?
+        let _ = nx.app.apply(mut s, .SetLens { lens: 1u32 })
+        let _ = nx.app.apply(mut s, .Hover { id: .Some(3u32) })
+        let before = tooltip_lines(s, 3u32)
+        assert before.contains("default lens")
+        load(mut s)?
+        let after = tooltip_lines(s, 3u32)
+        assert !after.contains("default lens")
+        assert after[1u64] != before[1u64]
+    }
+}
+
+test "an enum stat shows its string" {
+    provide { std.sys.Host } {
+        let s = opened()?
+        let .Some(m) = s.manifest else {
+            assert false
+            return
+        }
+        assert m.enums.len() > 0u64
+        for i in 0..m.enums.len() {
+            assert stat_value(m, m.enums[i].0.clone(), 1.0) == m.enums[i].1[1u64].clone()
+        }
+        // Widened to f64 this would print eighteen digits that f32 never held.
+        assert stat_value(m, "steer_kl", 0.1) == "0.1"
+    }
+}

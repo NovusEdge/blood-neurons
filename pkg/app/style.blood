@@ -1,0 +1,37 @@
+namespace nx.app
+
+// The map's colours. They live here and not in nx.view because `build_scene` paints with them and
+// nx.view depends on this package.
+
+/// Brightness 0 and 255 of the ramp; the 254 steps between are linear.
+pub const RAMP_LOW: nx.render.Rgb = nx.render.Rgb { r: 22u8, g: 34u8, b: 110u8 }
+pub const RAMP_HIGH: nx.render.Rgb = nx.render.Rgb { r: 255u8, g: 238u8, b: 208u8 }
+
+pub const AMBER: nx.render.Rgb = nx.render.Rgb { r: 255u8, g: 176u8, b: 0u8 }
+pub const WHITE: nx.render.Rgb = nx.render.Rgb { r: 255u8, g: 255u8, b: 255u8 }
+pub const GREEN: nx.render.Rgb = nx.render.Rgb { r: 80u8, g: 220u8, b: 120u8 }
+pub const TEAL: nx.render.Rgb = nx.render.Rgb { r: 40u8, g: 196u8, b: 188u8 }
+pub const ROSE: nx.render.Rgb = nx.render.Rgb { r: 240u8, g: 92u8, b: 128u8 }
+
+pub fn ramp(brightness: u8) -> nx.render.Rgb {
+    let t = brightness.to_u32()
+    nx.render.Rgb {
+        r: mix_channel(RAMP_LOW.r, RAMP_HIGH.r, t),
+        g: mix_channel(RAMP_LOW.g, RAMP_HIGH.g, t),
+        b: mix_channel(RAMP_LOW.b, RAMP_HIGH.b, t),
+    }
+}
+
+fn mix_channel(low: u8, high: u8, t: u32) -> u8 {
+    ((low.to_u32() * (255u32 - t) + high.to_u32() * t + 127u32) / 255u32).to_u8()
+}
+
+/// `c` at intensity `k`, clamped to 0..1.
+pub fn dimmed(c: nx.render.Rgb, k: f32) -> nx.render.Rgb {
+    let level = std.f32.clamp(k, 0.0, 1.0)
+    nx.render.Rgb {
+        r: (c.r.to_f32() * level).to_u8(),
+        g: (c.g.to_f32() * level).to_u8(),
+        b: (c.b.to_f32() * level).to_u8(),
+    }
+}

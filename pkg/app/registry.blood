@@ -1,0 +1,93 @@
+namespace nx.app
+
+// The format is specs/registry.md.
+const REGISTRY_VERSION: u64 = 1u64
+
+pub struct RegistryEntry {
+    pub name: str,
+    pub variant: str,
+    pub descriptor_hash: str,
+    pub neurons: u32,
+    /// URL of the pack directory, relative to the registry's own URL.
+    pub pack: str,
+}
+
+pub fn parse_registry(b: [u8]) -> Vec<RegistryEntry> fails { nx.pack.PackError } {
+    let doc = try { std.json.Value.parse_bytes(b)? } catch {
+        std.json.Bad { .. } => fail bad_registry("not valid JSON"),
+    }
+    if registry_text(doc, "format")? != "nx.registry" { fail bad_registry("format is not nx.registry") }
+    // Before the other members: a newer version may have changed all of them.
+    let version = registry_uint(doc, "version")?
+    if version > REGISTRY_VERSION {
+        fail nx.pack.PackError.TooNew { min_reader: std.num.min<u64>(version, 4_294_967_295u64).to_u32() }
+    }
+    if version != REGISTRY_VERSION { fail bad_registry("unknown version $version") }
+    let models = registry_member(doc, "models")?
+    if !models.is_array() { fail bad_registry("models is not an array") }
+    let out: Vec<RegistryEntry> = Vec.new()
+    for i in 0..models.len() {
+        let .Some(found) = models.at_view(i) else { fail bad_registry("missing model $i") }
+        out.push(parse_entry(found.to_owned())?)
+    }
+    out
+}
+
+fn parse_entry(v: std.json.Value) -> RegistryEntry fails { nx.pack.PackError } {
+    let descriptor_hash = registry_text(v, "descriptor_hash")?
+    if !is_sha256_hex(descriptor_hash) { fail bad_registry("descriptor_hash is not 64 lowercase hex characters") }
+    let neurons = registry_uint(v, "neurons")?
+    if neurons == 0u64 || neurons > NEURON_CAP { fail bad_registry("neurons is out of range") }
+    let pack = registry_text(v, "pack")?
+    if !is_relative_pack_url(pack) { fail bad_registry("pack is not a relative URL below the registry: $pack") }
+    RegistryEntry {
+        name: registry_text(v, "name")?,
+        variant: registry_text(v, "variant")?,
+        descriptor_hash,
+        neurons: neurons.to_u32(),
+        pack,
+    }
+}
+
+/// A registry may only point below its own directory, so it cannot send the app to another host.
+fn is_relative_pack_url(url: str) -> bool {
+    if url.is_empty() || url.starts_with("/") { return false }
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        // Controls and space; a colon would make a scheme, a backslash is a separator to browsers,
+        // and '%' could spell a dot segment.
+        if c <= 32u8 || c == 127u8 || c == ':' || c == '\\' || c == '%' || c == '?' || c == '#' {
+            return false
+        }
+    }
+    for part in url.split("/") {
+        if part == ".." || part == "." { return false }
+    }
+    true
+}
+
+fn is_sha256_hex(s: str) -> bool {
+    if s.len() != 64u64 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+fn bad_registry(why: str) -> nx.pack.PackError { nx.pack.PackError.Manifest { why: "registry: $why" } }
+
+fn registry_member(v: std.json.Value, key: str) -> std.json.Value fails { nx.pack.PackError } {
+    let .Some(found) = v.get_view(key) else { fail bad_registry("missing member $key") }
+    found.to_owned()
+}
+
+fn registry_text(v: std.json.Value, key: str) -> str fails { nx.pack.PackError } {
+    let .Some(s) = registry_member(v, key)?.as_str() else { fail bad_registry("$key is not a string") }
+    s
+}
+
+fn registry_uint(v: std.json.Value, key: str) -> u64 fails { nx.pack.PackError } {
+    let .Some(n) = registry_member(v, key)?.as_u64() else { fail bad_registry("$key is not an integer") }
+    n
+}

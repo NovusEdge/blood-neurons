@@ -1,0 +1,116 @@
+namespace nx.view
+
+const RESULT_ROWS: u64 = 50u64
+const POLE_NONE: u8 = 255u8
+
+priv fn draw_panel(s: nx.app.State, id: u32, mut v: ui.View<ViewMsg>) {
+    let .Some(m) = s.manifest else { return }
+    let panel = surface_style(mut v)
+    v.scroll("panel", ui.Box { w: .Fixed { pt: PANEL_W }, h: .Fill, gap: 4.0, style: panel }, |mut v| {
+        v.label(m.descriptor.label(id))
+        if s.detail_for(id) is .Some(detail) {
+            draw_tokens(s, m, detail, id, mut v)
+            draw_stats(m, detail, id, mut v)
+            draw_links(m, detail, id, mut v)
+        } else if s.detail_status(id) == .Failed {
+            v.label("failed to load")
+        } else {
+            v.label("loading")
+        }
+    })
+}
+
+/// Detail rows are sorted by lens, then pole, then rank, so a heading is due at each change.
+priv fn draw_tokens(s: nx.app.State, m: nx.pack.Manifest, detail: nx.pack.DetailBlock, id: u32, mut v: ui.View<ViewMsg>) {
+    let (start, end) = detail.rows_of(id)
+    let heading = ""
+    for i in start..end {
+        let next = "${lens_name(m, detail.lens_id[i].to_u32())}, ${pole_name(detail.lens_pole[i])}"
+        if next != heading {
+            v.label(next)
+            heading = next
+        }
+        let score = detail.lens_score[i]
+        let token = shown_token(s, detail.lens_tok[i])
+        // A lens without scores stores NaN.
+        if std.f32.is_nan(score) { v.label(token) } else { v.label("$token  $score") }
+    }
+}
+
+priv fn draw_stats(m: nx.pack.Manifest, detail: nx.pack.DetailBlock, id: u32, mut v: ui.View<ViewMsg>) {
+    let (start, end) = detail.stats_of(id)
+    if start < end { v.label("Stats") }
+    for i in start..end {
+        let stat = detail.stat_id[i].to_u64()
+        if stat >= m.stats.len() { continue }
+        let name = m.stats[stat]
+        let value = stat_value(m, name, detail.stat_v[i])
+        let pole = detail.stat_pole[i]
+        if pole == POLE_NONE { v.label("$name: $value") } else { v.label("$name (${pole_name(pole)}): $value") }
+    }
+}
+
+priv fn draw_links(m: nx.pack.Manifest, detail: nx.pack.DetailBlock, id: u32, mut v: ui.View<ViewMsg>) {
+    let (start, end) = detail.links_of(id)
+    let direction = 255u8
+    for i in start..end {
+        if detail.link_dir[i] != direction {
+            direction = detail.link_dir[i]
+            v.label(if direction == 0u8 { "Read by" } else { "Reads from" })
+        }
+        let other = detail.link_other[i]
+        let weight = detail.link_w[i]
+        v.button("link${i}", "${m.descriptor.label(other)}  $weight", .PickNeuron { id: other })
+    }
+}
+
+/// An enum stat stores the index of its string.
+fn stat_value(m: nx.pack.Manifest, name: str, value: f32) -> str {
+    for i in 0..m.enums.len() {
+        if m.enums[i].0 != name { continue }
+        let count = m.enums[i].1.len()
+        if value >= 0.0 && value < count.to_f32() { return m.enums[i].1[value.to_u64()].clone() }
+    }
+    "$value"
+}
+
+fn lens_name(m: nx.pack.Manifest, lens: u32) -> str {
+    for i in 0..m.lenses.len() {
+        if m.lenses[i].id == lens { return m.lenses[i].name.clone() }
+    }
+    "lens $lens"
+}
+
+fn pole_name(pole: u8) -> str {
+    if pole == 0u8 { return "positive" }
+    if pole == 1u8 { return "negative" }
+    "no pole"
+}
+
+fn tier_name(t: nx.search.Tier) -> str {
+    match t {
+        .Exact => "exact",
+        .Prefix => "prefix",
+        .Substring => "substring",
+    }
+}
+
+/// The results list, over the map's top left corner.
+priv fn draw_results(s: nx.app.State, mut v: ui.View<ViewMsg>) {
+    if s.query.is_empty() { return }
+    let .Some(m) = s.manifest else { return }
+    let panel = surface_style(mut v)
+    v.scroll("results", ui.Box { w: .Fixed { pt: RESULTS_W }, max_h: 320.0, gap: 2.0, style: panel }, |mut v| {
+        if s.search_wait {
+            v.label("searching")
+        } else if s.hits.is_empty() {
+            v.label("no matches")
+        }
+        for i in 0..std.num.min(s.hits.len(), RESULT_ROWS) {
+            let id = s.hits[i]
+            let row = "${m.descriptor.label(id)}  ${tier_name(s.hit_tiers[i])}  ${shown_token(s, s.search_tokens[i])}"
+            v.button("hit${i}", row, .PickNeuron { id })
+        }
+        v.button("clear", "Clear", .Cmd { c: nx.app.Command.ClearSearch })
+    })
+}
