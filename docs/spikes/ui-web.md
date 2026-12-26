@@ -60,18 +60,6 @@ The plan asked for a median `step_surface` time. One step is shorter than the br
 - The status line is cut off at about 500 px although the column is 1248 px wide (visible in the screenshot). Not investigated.
 - Test hook: `window.nxFrame` exposes the painted text runs and surfaces, because labels are canvas pixels. The mirror has controls only.
 
-## Upstream issue draft (for the owner to file)
+## Upstream issue
 
-> **ui.web: let an app reach its own exports and follow surface placements**
->
-> An app built on `pkg/ui/web/js` can add wasm exports, but it can't call them: `openWindow` keeps the instance private and `start()` returns only a teardown. It also has no way to know when a frame was painted, which it needs to position its own element at a `View.surface` slot.
->
-> Two hooks would cover it:
->
-> - `start({ onOpen(exports, handle) })`, called once after `open_surface`
-> - `start({ onFrame(frame) })`, called after each paint; `frame.surfaces` already has the placements
->
-> Two related things I ran into:
->
-> - `host.js` starts itself on import whenever `#surface` exists, so a page that wants to call `start` with options has to patch that out. An opt-out attribute would do.
-> - Calling `blood_alloc` from `onFrame` can grow memory and detach the frame's plane views while `send()` is still using them. Calling the hook at the end of `send()`, or documenting that hooks must defer allocations, would avoid it.
+The hooks this spike patches in are covered by anomalyco/blood#2380. The owner commented there instead of filing a new issue: https://github.com/anomalyco/blood/issues/2380#issuecomment-8101931803
