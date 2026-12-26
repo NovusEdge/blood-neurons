@@ -1238,12 +1238,15 @@ function paintRun(ink, r, scale) {
     ink.fillStyle = fill
     const tx = x + (align & 3) * w / 2
     const cy = Math.round((y + h / 2) * scale) / scale
+    // `w` comes from Blood's estimated metrics, so the browser's font can overrun it and lose the
+    // last glyph to the clip. Condense a small overrun; a large one is real truncation.
+    const fit = ink.measureText(text).width <= w * 1.25 ? w : undefined
     if (scaleY !== 1) {
       ink.translate(0, cy)
       ink.scale(1, scaleY)
-      ink.fillText(text, tx, 0)
+      ink.fillText(text, tx, 0, fit)
     } else {
-      ink.fillText(text, tx, cy)
+      ink.fillText(text, tx, cy, fit)
     }
   } finally {
     ink.restore()

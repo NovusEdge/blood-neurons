@@ -1,0 +1,162 @@
+/// The browser app: `nx.app` driven by `nx.view`, plus what a host adds around them (the map frame,
+/// the bridge replies and the camera flight). The exports in `exports.blood` wrap these functions.
+///
+/// There are no timers. JS wakes the ui host after it delivers replies and once per animation frame
+/// while `State.cam_goal` is set, and `advance` does the work inside that step.
+namespace nx.web
+
+/// A DOM wheel notch is about 120 px and a native one 36 points.
+const WHEEL_SCALE: f32 = 0.3
+const NS_PER_MS: u64 = 1_000_000u64
+
+pub struct Model {
+    app: nx.app.State,
+    ui: nx.view.UiState,
+    scene: nx.app.Scene,
+    frame: nx.render.Frame,
+    /// `app.rev` of the map in `frame`.
+    frame_rev: u64,
+    /// `app.rev` the ui was last drawn from, to notice changes made between ui events.
+    drawn_rev: u64,
+    /// The map slot the last frame was asked for, in device pixels.
+    slot_w: u32,
+    slot_h: u32,
+    /// Device pixels per CSS pixel. Pointer positions are CSS pixels.
+    dpr: f32,
+    tick_ns: u64,
+}
+
+pub fn Model.new() -> Model {
+    Model {
+        app: nx.app.State.new(.Web),
+        ui: nx.view.UiState {},
+        scene: nx.app.Scene {},
+        frame: nx.render.Frame.new(),
+        frame_rev: std.u64.MAX,
+        drawn_rev: 0u64,
+        slot_w: 0u32,
+        slot_h: 0u32,
+        dpr: 1.0,
+        tick_ns: 0u64,
+    }
+}
+
+pub fn draw(m: Model, mut v: ui.View<nx.view.ViewMsg>) {
+    nx.view.draw(m.app, m.ui, .Surface, mut v)
+}
+
+pub fn on(mut m: Model, move msg: nx.view.ViewMsg, move cmds: ui.Cmds<nx.view.ViewMsg>) -> ui.Cmds<nx.view.ViewMsg> {
+    handle(mut m, move msg)
+    cmds
+}
+
+pub fn handle(mut m: Model, move msg: nx.view.ViewMsg) {
+    let msg = match move msg {
+        .Wheel { dy } => nx.view.ViewMsg.Wheel { dy: dy * WHEEL_SCALE },
+        other => other,
+    }
+    for c in move nx.view.to_commands(m.app, m.ui, msg) {
+        // `update` rather than `apply`, so a rejected command reaches the log. Its timers are
+        // unused: see the file comment.
+        let _ = nx.app.update(mut m.app, .Cmd { c: move c })
+    }
+    nx.view.track(mut m.ui, msg)
+    if msg is .Pointer { x, y } { hover_under(mut m, x, y) }
+}
+
+/// `x` and `y` are CSS pixels in the map slot; the frame is aspect-fitted to the slot and smaller
+/// than it on large windows.
+fn hover_under(mut m: Model, x: f32, y: f32) {
+    if m.slot_w == 0u32 || m.slot_h == 0u32 { return }
+    let fx = x * m.dpr * (m.frame.w.to_f32() / m.slot_w.to_f32())
+    let fy = y * m.dpr * (m.frame.h.to_f32() / m.slot_h.to_f32())
+    nx.app.hover_at(mut m.app, m.scene, m.frame, fx, fy)
+}
+
+/// Applies the replies the bridge delivered and steps a camera flight. Returns true when the ui
+/// has to be rebuilt.
+pub fn advance(mut m: Model, now_ns: u64) -> bool {
+    let replied = !m.app.inbox.is_empty()
+    if replied { let _ = nx.app.update(mut m.app, .Pump) }
+    // Held to the app's tick rate, so a 120 Hz display does not fly twice as fast.
+    if m.app.cam_goal.is_some() && now_ns >= m.tick_ns + (nx.app.TICK_MS - 1u64) * NS_PER_MS {
+        let since = now_ns - m.tick_ns
+        if m.tick_ns != 0u64 && since < 100u64 * NS_PER_MS { m.ui.fps = 1.0e9 / since.to_f32() }
+        m.tick_ns = now_ns
+        let _ = nx.app.update(mut m.app, .Tick)
+    }
+    let stale = replied || m.app.rev != m.drawn_rev
+    m.drawn_rev = m.app.rev
+    stale
+}
+
+/// Renders the map for a slot of `w` x `h` device pixels. Returns 1 when `frame` is new.
+pub fn render_if_needed(mut m: Model, w: u32, h: u32) -> u32 {
+    let (width, height) = fit_frame(w, h)
+    let resized = m.frame.resize(width, height)
+    if resized { let _ = nx.app.apply(mut m.app, .Resize { w: m.frame.w, h: m.frame.h }) }
+    m.slot_w = w
+    m.slot_h = h
+    if !resized && m.app.rev == m.frame_rev { return 0u32 }
+    nx.app.build_scene(mut m.scene, m.app, nx.app.POINT_BUDGET_WEB)
+    m.ui.points = m.scene.pts.pos.len()
+    m.frame.reserve_points(m.scene.pts.pos.len())
+    nx.render.render(mut m.frame, m.app.cam, m.scene.pts, m.scene.lines)
+    m.frame_rev = m.app.rev
+    1u32
+}
+
+/// `Frame.resize` clamps each side on its own, which would stretch the map.
+fn fit_frame(w: u32, h: u32) -> (u32, u32) {
+    if w <= nx.render.MAX_W && h <= nx.render.MAX_H { return (w, h) }
+    let wide = w.to_u64()
+    let high = h.to_u64()
+    let max_w = nx.render.MAX_W.to_u64()
+    let max_h = nx.render.MAX_H.to_u64()
+    if wide * max_h >= high * max_w { return (nx.render.MAX_W, (high * max_w / wide).to_u32()) }
+    ((wide * max_h / high).to_u32(), nx.render.MAX_H)
+}
+
+/// Writes the queued requests to the start of `out` and drops them. Returns the bytes written, 0
+/// when `out` is too small.
+pub fn take_requests(mut m: Model, mut out: [u8]) -> u32 {
+    let n = nx.app.encoded_len(m.app.outbox)
+    if out.len() < n { return 0u32 }
+    nx.app.encode_requests(m.app.outbox, mut out[0u64..n])
+    m.app.outbox.clear()
+    n.to_u32()
+}
+
+pub fn push_reply(mut m: Model, id: u32, status: u32, data: [u8]) {
+    let status = match status {
+        0u32 => nx.app.Status.Ok,
+        1u32 => nx.app.Status.NotFound,
+        _ => nx.app.Status.Failed,
+    }
+    m.app.inbox.push(nx.app.Reply { id, status, data: data.to_vec() })
+}
+
+/// Lists the models of the registry at `url` and, with `open_first`, opens the first. Returns
+/// false when the registry cannot be read.
+pub fn load_registry(mut m: Model, url: str, data: [u8], open_first: bool) -> bool {
+    match try nx.app.parse_registry(data) {
+        .Ok(models) => {
+            m.ui.registry = move models
+            m.ui.registry_url = url.clone()
+            if open_first { handle(mut m, .PickModel { i: 0u32 }) }
+            true
+        }
+        .Err(_) => false,
+    }
+}
+
+/// Runs one command in the take format's JSON. Returns false when it cannot be read or is refused.
+pub fn run_command_json(mut m: Model, json: [u8]) -> bool {
+    let doc = try { std.json.Value.parse_bytes(json)? } catch {
+        std.json.Bad { .. } => return false,
+    }
+    let command = try { nx.app.command_from_json(doc)? } catch {
+        nx.app.CommandJsonError { .. } => return false,
+    }
+    nx.app.apply(mut m.app, move command) is .Done
+}

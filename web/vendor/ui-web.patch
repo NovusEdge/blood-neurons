@@ -1,6 +1,19 @@
 --- a/host.js
 +++ b/host.js
-@@ -896,7 +896,7 @@
+@@ -522,6 +522,12 @@
+     const wasPointer = !!(getPointerMode && getPointerMode())
+     if (isTextTarget(e.target)) {
+       if (e.target.isComposing?.()) return
++      // A field's on_key(.Enter) is the only way to submit it, and a DOM input swallows the key.
++      if (e.key === 'Enter' && isInputElement(e.target) && inAccess(e.target)) {
++        e.preventDefault()
++        if (!e.repeat) send(ev.key, e.shiftKey ? 2 : 0, 13)
++        return
++      }
+       if (e.key === 'Escape' && isEditableTarget(e.target) && inAccess(e.target)) {
+         e.preventDefault()
+         setClass('pointer-focus', false)
+@@ -896,7 +902,7 @@
    }
    let ui
    try {
@@ -9,7 +22,7 @@
    } catch (err) {
      destroyRenderer()
      removeCreatedOverlays()
-@@ -982,6 +982,7 @@
+@@ -982,6 +988,7 @@
        lastFrame = frame
        frame.pointerFocus = lastInputWasPointer
        paint(frame)
@@ -17,7 +30,16 @@
        sync(frame, type === ev.down)
      } catch (err) {
        failRuntime(err, serial === 0)
-@@ -1267,6 +1268,6 @@
+@@ -1251,6 +1258,8 @@
+     if (!showShapes) applyShapesVis()
+     if (!showLabels) applyLabelsVis()
+     resize()
++    // Steps the ui after the app changed outside its own events, as bridge replies do.
++    opts?.onStart?.(() => send())
+     return teardown
+   } catch (err) {
+     teardown()
+@@ -1267,6 +1276,6 @@
    }
  }
  
@@ -44,3 +66,23 @@
  
    let headerPtr
    try {
+--- a/render.js
++++ b/render.js
+@@ -1238,12 +1238,15 @@
+     ink.fillStyle = fill
+     const tx = x + (align & 3) * w / 2
+     const cy = Math.round((y + h / 2) * scale) / scale
++    // `w` comes from Blood's estimated metrics, so the browser's font can overrun it and lose the
++    // last glyph to the clip. Condense a small overrun; a large one is real truncation.
++    const fit = ink.measureText(text).width <= w * 1.25 ? w : undefined
+     if (scaleY !== 1) {
+       ink.translate(0, cy)
+       ink.scale(1, scaleY)
+-      ink.fillText(text, tx, 0)
++      ink.fillText(text, tx, 0, fit)
+     } else {
+-      ink.fillText(text, tx, cy)
++      ink.fillText(text, tx, cy, fit)
+     }
+   } finally {
+     ink.restore()
