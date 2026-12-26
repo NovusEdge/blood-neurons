@@ -1,0 +1,75 @@
+namespace nx.view
+
+const TOOLTIP_TOKENS: u64 = 3u64
+
+priv fn draw_tooltip(s: nx.app.State, area: ui.Rect, mut v: ui.View<ViewMsg>) {
+    let .Some(id) = s.hover else { return }
+    let .Some((x, y)) = s.pointer else { return }
+    let lines = tooltip_lines(s, id)
+    if lines.is_empty() { return }
+    // Offset from the pointer so that the box never sits under it, and flipped at the far edges.
+    let left = if x + TOOLTIP_OFFSET + TOOLTIP_W > area.w { x - TOOLTIP_OFFSET - TOOLTIP_W } else { x + TOOLTIP_OFFSET }
+    let top = if y + TOOLTIP_OFFSET + TOOLTIP_H > area.h { y - TOOLTIP_OFFSET - TOOLTIP_H } else { y + TOOLTIP_OFFSET }
+    let box_style = surface_style(mut v)
+    let at = ui.Insets { left: std.f32.max(left, 0.0), top: std.f32.max(top, 0.0), right: 0.0, bottom: 0.0 }
+    v.col("tooltip_at", ui.Box { w: .Fill, h: .Fill, pad: at }, |mut v| {
+        v.col("tooltip", ui.Box { w: .Fixed { pt: TOOLTIP_W }, gap: 4.0, style: box_style }, |mut v| {
+            for i in 0..lines.len() { v.label(lines[i]) }
+        })
+    })
+}
+
+/// The neuron's label, then each pole's top tokens under the current lens. The map tier only has
+/// the default lens, so another lens falls back to it until the detail block arrives.
+fn tooltip_lines(s: nx.app.State, id: u32) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let .Some(m) = s.manifest else { return out }
+    out.push(m.descriptor.label(id))
+    let poles = lens_tokens(s, id, s.lens)
+    let fell_back = poles.0.is_empty() && poles.1.is_empty() && s.lens != m.default_lens
+    let shown = if fell_back { lens_tokens(s, id, m.default_lens) } else { poles }
+    if !shown.0.is_empty() { out.push("+ ${quoted(s, shown.0)}") }
+    if !shown.1.is_empty() { out.push("- ${quoted(s, shown.1)}") }
+    if fell_back { out.push("default lens") }
+    out
+}
+
+/// Local ids of the first few tokens of poles 0 and 1.
+fn lens_tokens(s: nx.app.State, id: u32, lens: u32) -> (Vec<u32>, Vec<u32>) {
+    let poles: (Vec<u32>, Vec<u32>) = (Vec.new(), Vec.new())
+    let .Some(m) = s.manifest else { return poles }
+    if lens == m.default_lens && s.map_for(id) is .Some(found) {
+        let (map, row) = found
+        let per_pole = m.params.map_tokens_per_pole.to_u64()
+        for k in 0..std.num.min(per_pole, TOOLTIP_TOKENS) {
+            let first = map.tok[row.to_u64() * 2u64 * per_pole + k]
+            let second = map.tok[(row.to_u64() * 2u64 + 1u64) * per_pole + k]
+            // Padding is at or above the vocabulary size.
+            if first < m.vocab_local_count { poles.0.push(first) }
+            if second < m.vocab_local_count { poles.1.push(second) }
+        }
+        return poles
+    }
+    if s.detail_for(id) is .Some(detail) {
+        let (start, end) = detail.rows_of(id)
+        for i in start..end {
+            if detail.lens_id[i].to_u32() != lens { continue }
+            if detail.lens_pole[i] == 0u8 && poles.0.len() < TOOLTIP_TOKENS { poles.0.push(detail.lens_tok[i]) }
+            if detail.lens_pole[i] == 1u8 && poles.1.len() < TOOLTIP_TOKENS { poles.1.push(detail.lens_tok[i]) }
+        }
+    }
+    poles
+}
+
+fn quoted(s: nx.app.State, locals: [u32]) -> str {
+    let out: Vec<str> = Vec.new()
+    for local in locals { out.push(shown_token(s, local)) }
+    std.text.join(out, "  ")
+}
+
+/// The token between quotes with its spaces and control characters visible, or an ellipsis while
+/// its vocabulary block loads.
+fn shown_token(s: nx.app.State, local: u32) -> str {
+    let .Some(text) = s.token_text(local) else { return "…" }
+    "\"${nx.search.escape_token(text)}\""
+}

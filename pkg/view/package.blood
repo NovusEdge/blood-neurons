@@ -1,0 +1,13 @@
+Package {
+    name: "nx.view",
+    caps: [],
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "nx.app" },
+        Dep { name: "nx.search" },
+        Dep { name: "nx.render" },
+        Dep { name: "nx.pack" },
+    ],
+    // Tests read specs/fixtures.
+    test_caps: [.Fs],
+}

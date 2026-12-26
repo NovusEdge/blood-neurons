@@ -1,0 +1,19 @@
+namespace nx.view
+
+// Sizes of the chrome around the map, in points. `map_rect` is computed from them, so hosts size
+// the frame without reading the laid-out tree. Text and panel colours are `ui.Theme`'s; the map's
+// own colours are in pkg/app/style.blood.
+pub const TOPBAR_H: f32 = 44.0
+pub const PANEL_W: f32 = 340.0
+const TOOLTIP_W: f32 = 300.0
+const TOOLTIP_H: f32 = 120.0
+const TOOLTIP_OFFSET: f32 = 14.0
+const RESULTS_W: f32 = 320.0
+
+priv fn surface_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ui.Theme.dark().surface), pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 6.0 } })
+}
+
+priv fn active_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { border_w: 2.0 })
+}

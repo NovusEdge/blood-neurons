@@ -1,0 +1,66 @@
+namespace nx.app
+
+/// Moves a pending search on as its chunks arrive: match tokens once every vocabulary block has
+/// settled, then rank neurons once every index block those tokens need has settled. A failed block
+/// counts as settled and contributes nothing.
+fn State.advance_search(mut s: State) {
+    if !s.search_wait { return }
+    if s.matched.is_none() {
+        if is_any_loading(s.vocab_slots) { return }
+        let tokens = nx.search.match_tokens(s.vocab.values(), s.query)
+        let .Some(m) = s.manifest else { return }
+        let firsts = nx.search.index_blocks_needed(tokens, m.index_block)
+        s.matched = .Some(move tokens)
+        s.load_index(firsts)
+    }
+    let .Some(m) = s.manifest else { return }
+    let .Some(tokens) = std.mem.take(mut s.matched) else { return }
+    let firsts = nx.search.index_blocks_needed(tokens, m.index_block)
+    for first in firsts {
+        if s.index_slots.lookup(first) == .Some(Slot.Loading) {
+            s.matched = .Some(move tokens)
+            return
+        }
+    }
+    let blocks: Vec<nx.pack.TokenIndexBlock> = Vec.new()
+    for first in firsts {
+        if s.index.get_view(first) is .Some(block) { blocks.push(block.to_owned()) }
+    }
+    let found = nx.search.neuron_hits(blocks, tokens)
+    for i in 0..found.len() {
+        s.hits.push(found[i].neuron)
+        s.hit_tiers.push(found[i].tier)
+        s.search_tokens.push(token_of(found[i], tokens, blocks))
+    }
+    s.search_wait = false
+    s.rev += 1u64
+}
+
+fn is_any_loading(slots: Map<u32, Slot>) -> bool {
+    for key in slots.keys_view() {
+        if slots.lookup(key) == .Some(Slot.Loading) { return true }
+    }
+    false
+}
+
+/// `neuron_hits` drops the token it ranked a hit by. The hit's `rank` is its posting's position in
+/// that token's list, which identifies the token again.
+fn token_of(hit: nx.search.Hit, tokens: [nx.search.TokenMatch], blocks: [nx.pack.TokenIndexBlock]) -> u32 {
+    for t in 0..tokens.len() {
+        if tokens[t].tier != hit.tier { continue }
+        let local = tokens[t].local
+        for b in 0..blocks.len() {
+            if local < blocks[b].first || (local - blocks[b].first).to_u64() + 1u64 >= blocks[b].post_off.len() {
+                continue
+            }
+            let k = (local - blocks[b].first).to_u64()
+            let at = blocks[b].post_off[k].to_u64() + hit.rank.to_u64()
+            if at >= blocks[b].post_off[k + 1u64].to_u64() { continue }
+            if blocks[b].post_nid[at] == hit.neuron && blocks[b].post_lens[at] == hit.lens
+                && blocks[b].post_pole[at] == hit.pole {
+                return local
+            }
+        }
+    }
+    0u32
+}

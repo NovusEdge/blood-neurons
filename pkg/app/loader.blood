@@ -90,6 +90,7 @@ fn State.receive(mut s: State) {
             .Chunk { key, attempt, via_cache } => s.on_chunk(key, attempt, via_cache, move reply),
         }
     }
+    s.advance_search()
     s.schedule_map()
 }
 

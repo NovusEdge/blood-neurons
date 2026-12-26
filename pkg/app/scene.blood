@@ -1,0 +1,167 @@
+namespace nx.app
+
+const NO_NEURON: u32 = 4_294_967_295u32
+const PICK_RADIUS_PX: f32 = 8.0
+/// Weakest line or highlight intensity, so that a small weight stays visible.
+const MIN_INTENSITY: f32 = 0.25
+
+/// The points and lines the renderer draws for one `State.rev`.
+pub struct Scene {
+    pub pts: nx.render.Points = nx.render.Points {},
+    pub lines: Vec<nx.render.Line> = [],
+    /// The neuron behind each point, `u32.MAX` for a level-of-detail cell.
+    pub ids: Vec<u32> = [],
+    pub built_rev: u64 = u64.MAX,
+}
+
+/// Rebuilds `sc` when `s.rev` has moved, reusing its buffers.
+pub fn build_scene(mut sc: Scene, s: State, budget: u64) {
+    if s.rev == sc.built_rev { return }
+    sc.built_rev = s.rev
+    sc.pts.clear()
+    sc.lines.clear()
+    sc.ids.clear()
+    let .Some(m) = s.manifest else { return }
+    let scale = std.num.max(m.params.xy_scale, 1u32).to_f32()
+    add_neurons(mut sc, s, scale, budget)
+    add_cells(mut sc, s, scale)
+    add_links(mut sc, s, scale)
+}
+
+pub fn Scene.neuron_at(sc: Scene, point_index: u32) -> Option<u32> {
+    let i = point_index.to_u64()
+    if i >= sc.ids.len() || sc.ids[i] == NO_NEURON { return .None }
+    .Some(sc.ids[i])
+}
+
+/// Hovers the neuron nearest to frame pixel (`x`, `y`), or nothing. `f` must hold the last
+/// render of `sc`.
+pub fn hover_at(mut s: State, sc: Scene, f: nx.render.Frame, x: f32, y: f32) {
+    let found: Option<u32> = .None
+    if nx.render.pick(f, sc.pts, x, y, PICK_RADIUS_PX) is .Some(i) { found = sc.neuron_at(i) }
+    let _ = apply(mut s, .Hover { id: found })
+}
+
+/// Fibonacci hashing, so that the neurons dropped at a budget are spread evenly and stay the same
+/// from frame to frame.
+@overflow(wrap)
+fn point_hash(id: u32) -> u32 { id * 2654435761u32 }
+
+/// A neuron is drawn when its hash is below this.
+fn keep_below(s: State, budget: u64) -> u64 {
+    let total = 0u64
+    for b in 0..s.blocks.len() {
+        if s.maps[b].is_some() { total += s.blocks[b].count.to_u64() }
+    }
+    if s.overview is .Some(o) {
+        for c in 0..o.lod_range.len() {
+            if s.maps[o.lod_range[c].to_u64()].is_none() { total += 1u64 }
+        }
+    }
+    if total <= budget { return u64.MAX }
+    budget * 4_294_967_296u64 / total
+}
+
+fn add_neurons(mut sc: Scene, s: State, scale: f32, budget: u64) {
+    let limit = keep_below(s, budget)
+    let hits: std.Set<u32> = std.Set.new()
+    for id in s.hits { hits.insert(id) }
+    let peak = 0.0f32
+    for i in 0..s.highlight.len() { peak = std.f32.max(peak, std.f32.abs(s.highlight[i].1)) }
+
+    for b in 0..s.blocks.len() {
+        if s.maps[b] is .Some(layer) {
+            let block_layer = s.blocks[b].layer
+            let base = s.blocks[b].id_base
+            for row in 0..layer.x.len() {
+                let id = base + row.to_u32()
+                let focused = s.selected == .Some(id) || s.hover == .Some(id)
+                let lit = highlight_of(s.highlight, id)
+                let hit = !s.hits.is_empty() && hits.contains(id)
+                if !focused && lit.is_none() && !hit && point_hash(id).to_u64() >= limit { continue }
+                let at = world(block_layer, layer.x[row].to_f32() / scale, layer.y[row].to_f32() / scale)
+                if focused {
+                    sc.pts.push(at, WHITE, 2u8)
+                } else if lit is .Some(value) {
+                    sc.pts.push(at, dimmed(AMBER, intensity(value, peak)), 2u8)
+                } else if hit {
+                    sc.pts.push(at, GREEN, 1u8)
+                } else {
+                    let supported = layer.flags[row] & 3u8 != 0u8
+                    let bright = layer.bright[row]
+                    let shown = if s.mode == .Supported && !supported { bright / 4u8 } else { bright }
+                    sc.pts.push(at, ramp(shown), 0u8)
+                }
+                sc.ids.push(id)
+            }
+        }
+    }
+}
+
+/// Stand-ins from the overview for the blocks whose map chunk is not loaded.
+fn add_cells(mut sc: Scene, s: State, scale: f32) {
+    let .Some(o) = s.overview else { return }
+    for c in 0..o.lod_range.len() {
+        let b = o.lod_range[c].to_u64()
+        if s.maps[b].is_some() { continue }
+        let at = world(s.blocks[b].layer, o.lod_x[c].to_f32() / scale, o.lod_y[c].to_f32() / scale)
+        sc.pts.push(at, ramp(o.lod_b[c]), 2u8)
+        sc.ids.push(NO_NEURON)
+    }
+}
+
+/// `highlight` is sorted by neuron.
+fn highlight_of(highlight: [(u32, f32)], id: u32) -> Option<f32> {
+    let at = std.slice.partition_point(highlight) { (h: (u32, f32)) -> bool => h.0 < id }
+    if at >= highlight.len() || highlight[at].0 != id { return .None }
+    .Some(highlight[at].1)
+}
+
+fn intensity(value: f32, peak: f32) -> f32 {
+    if !(peak > 0.0) { return 1.0 }
+    std.f32.max(std.f32.abs(value) / peak, MIN_INTENSITY)
+}
+
+fn position(s: State, id: u32, scale: f32) -> Option<nx.render.Vec3> {
+    let .Some(found) = s.map_for(id) else { return .None }
+    let (map, row) = found
+    let .Some(b) = s.block_of(id) else { return .None }
+    let i = row.to_u64()
+    .Some(world(s.blocks[b].layer, map.x[i].to_f32() / scale, map.y[i].to_f32() / scale))
+}
+
+/// The selected neuron's links as (other neuron, signed weight). The detail block holds every
+/// link; the map tier holds the strongest few and stands in until the block arrives.
+fn links_of(s: State, id: u32) -> Vec<(u32, f32)> {
+    let out: Vec<(u32, f32)> = Vec.new()
+    if s.detail_for(id) is .Some(detail) {
+        let (start, end) = detail.links_of(id)
+        for i in start..end { out.push((detail.link_other[i], detail.link_w[i])) }
+        return out
+    }
+    let .Some(m) = s.manifest else { return out }
+    let .Some(found) = s.map_for(id) else { return out }
+    let (map, row) = found
+    let per_neuron = 2u64 * m.params.map_links_per_direction.to_u64()
+    let start = row.to_u64() * per_neuron
+    for i in start..start + per_neuron {
+        if map.lnk[i] == NO_NEURON { continue }
+        out.push((map.lnk[i], map.lnk_w[i].to_f32() / 127.0 * map.lnk_scale))
+    }
+    out
+}
+
+fn add_links(mut sc: Scene, s: State, scale: f32) {
+    let .Some(id) = s.selected else { return }
+    let .Some(from) = position(s, id, scale) else { return }
+    let links = links_of(s, id)
+    let peak = 0.0f32
+    for i in 0..links.len() { peak = std.f32.max(peak, std.f32.abs(links[i].1)) }
+    for i in 0..links.len() {
+        let (other, weight) = links[i]
+        // The other end has no position until its layer's chunk is loaded.
+        let .Some(to) = position(s, other, scale) else { continue }
+        let tint = if weight < 0.0 { ROSE } else { TEAL }
+        sc.lines.push(nx.render.Line { a: from, b: to, color: dimmed(tint, intensity(weight, peak)) })
+    }
+}

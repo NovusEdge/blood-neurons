@@ -188,9 +188,13 @@ fn State.search(mut s: State, query: str) -> Outcome {
     s.query = query.clone()
     s.hits = Vec.new()
     s.search_tokens = Vec.new()
+    s.hit_tiers = Vec.new()
+    s.matched = .None
     s.search_wait = true
     s.want_all_vocab()
     s.rev += 1u64
+    // With every block already loaded nothing is pending, so no pump would come to finish it.
+    s.advance_search()
     Outcome.Done
 }
 
@@ -200,6 +204,8 @@ fn State.clear_search(mut s: State) -> Outcome {
         s.query = ""
         s.hits = Vec.new()
         s.search_tokens = Vec.new()
+        s.hit_tiers = Vec.new()
+        s.matched = .None
         s.search_wait = false
         s.rev += 1u64
     }
