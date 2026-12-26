@@ -35,7 +35,8 @@ steps:
   # zstd is what the cache is saved with.
   - name: Install system packages
     command: >-
-      sudo dnf install -y -q tar gzip unzip zstd clang lld llvm glibc-devel
+      echo "HOME=$HOME" &&
+      sudo dnf install -y --setopt=install_weak_deps=False tar gzip unzip zstd clang lld llvm glibc-devel
       wayland-devel libxcb-devel libxkbcommon-devel freetype-devel harfbuzz-devel fontconfig-devel
   - name: Install Blood, wgpu-native, uv and bun
     command: sudo sh sandbox/toolchain.sh
