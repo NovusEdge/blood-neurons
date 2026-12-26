@@ -1,0 +1,8 @@
+Package {
+    name: "nx.search",
+    caps: [],
+    deps: [Dep { name: "nx.pack" }],
+    // One test reads specs/fixtures.
+    test_caps: [.Fs],
+    test_deps: [Dep { name: "verify", source: .Blood }],
+}

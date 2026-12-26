@@ -1,0 +1,218 @@
+namespace nx.search
+
+/// A vocabulary block whose tokenizer ids are ten times the local ids.
+fn vocab_of(first: u32, texts: [str]) -> nx.pack.VocabBlock {
+    let global: Vec<u32> = Vec.new()
+    let txt_off: Vec<u32> = [0u32]
+    let txt: Vec<u8> = Vec.new()
+    for i in 0..texts.len() {
+        global.push((first + i.to_u32()) * 10u32)
+        for k in 0..texts[i].len() { txt.push(texts[i].byte(k)) }
+        txt_off.push(txt.len().to_u32())
+    }
+    nx.pack.VocabBlock { first, global, txt_off, txt }
+}
+
+fn sample_vocab() -> nx.pack.VocabBlock {
+    vocab_of(0u32, ["the", " the", " The", "theme", " other", " cat", "\n", "a+b", "日本", "e\u{301}"])
+}
+
+/// `postings[i]` is the (neuron, lens, pole) list of local token `first + i`.
+fn index_of(first: u32, postings: [Vec<(u32, u8, u8)>]) -> nx.pack.TokenIndexBlock {
+    let post_off: Vec<u32> = [0u32]
+    let post_nid: Vec<u32> = Vec.new()
+    let post_lens: Vec<u8> = Vec.new()
+    let post_pole: Vec<u8> = Vec.new()
+    for i in 0..postings.len() {
+        for j in 0..postings[i].len() {
+            post_nid.push(postings[i][j].0)
+            post_lens.push(postings[i][j].1)
+            post_pole.push(postings[i][j].2)
+        }
+        post_off.push(post_nid.len().to_u32())
+    }
+    nx.pack.TokenIndexBlock { first, post_off, post_nid, post_lens, post_pole }
+}
+
+/// Neuron 5 leads " cat" and neuron 2 is on "theme".
+fn sample_index() -> nx.pack.TokenIndexBlock {
+    index_of(0u32, [
+        Vec.new(), Vec.new(), Vec.new(), [(2u32, 0u8, 0u8)], Vec.new(),
+        [(5u32, 0u8, 1u8), (1u32, 0u8, 0u8)], Vec.new(), Vec.new(), Vec.new(), Vec.new(),
+    ])
+}
+
+fn locals(m: [TokenMatch]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    for i in 0..m.len() { out.push(m[i].local) }
+    out
+}
+
+test "tiers: exact before prefix before substring" {
+    let m = match_tokens([sample_vocab()], "the")
+    assert locals(m) == [0u32, 1u32, 2u32, 3u32, 4u32]
+    assert m[2u64].tier == .Exact
+    assert m[3u64].tier == .Prefix
+    assert m[4u64].tier == .Substring
+}
+
+test "leading space and case are ignored" {
+    let m = match_tokens([sample_vocab()], " The ")
+    assert locals(m) == [0u32, 1u32, 2u32, 3u32, 4u32]
+    assert m[0u64].tier == .Exact
+}
+
+test "tokens of a later block keep their local ids, in tokenizer order" {
+    let low = vocab_of(0u32, [" cat", "dog"])
+    let high = vocab_of(2u32, ["cats", "cat"])
+    // Blocks arrive in load order, not in id order.
+    let m = match_tokens([high, low], "cat")
+    assert locals(m) == [0u32, 3u32, 2u32]
+}
+
+fn random_bytes(mut t: std.Tape, max: u64) -> Vec<u8> {
+    let pieces: [str; 8] = ["a", "T", " ", "\n", "+", "日", "e\u{301}", "🦀"]
+    let may_break = t.pick(4u64) == 0u64
+    let n = t.pick(max)
+    let out = Vec.new<u8>()
+    while out.len() < n {
+        if may_break && t.pick(64u64) == 0u64 {
+            out.push(t.draw<u8>())
+            continue
+        }
+        let piece = pieces[t.pick(8u64)]
+        for k in 0..piece.len() { out.push(piece.byte(k)) }
+    }
+    out
+}
+
+test "odd queries never trap and stay bounded" (seed: u64, mut t: std.Tape) {
+    let v = [sample_vocab()]
+    let q = std.text.from_utf8(random_bytes(mut t, 12000u64)) ?? ""
+    let m = match_tokens(v, q)
+    assert m.len() <= MAX_TOKENS
+    assert locals(match_tokens(v, q)) == locals(m)
+}
+
+test "a long query is cut at a character boundary" {
+    let long = std.text.repeat("a", MAX_QUERY_BYTES - 1u64)
+    let v = vocab_of(0u32, [long.clone()])
+    // Byte 256 falls inside "é", so the cut drops the whole character and the rest.
+    let m = match_tokens([v], "${long}é and more")
+    assert m.len() == 1u64 && m[0u64].tier == .Exact
+}
+
+test "the token cut keeps the best tier, not the lowest ids" {
+    let texts: Vec<str> = Vec.new()
+    for _ in 0..MAX_TOKENS { texts.push("xy") }
+    texts.push("y")
+    let m = match_tokens([vocab_of(0u32, texts)], "y")
+    assert m.len() == MAX_TOKENS
+    assert m[0u64].local == MAX_TOKENS.to_u32() && m[0u64].tier == .Exact
+}
+
+test "empty and whitespace queries" {
+    assert match_tokens([sample_vocab()], "").is_empty()
+    let nl = match_tokens([sample_vocab()], "\n")
+    assert locals(nl) == [6u32]
+}
+
+test "regex metacharacters are literal" {
+    let m = match_tokens([sample_vocab()], "a+b")
+    assert m.len() == 1u64 && m[0u64].tier == .Exact
+}
+
+test "hits are ranked and deduplicated" {
+    let hits = neuron_hits([sample_index()], match_tokens([sample_vocab()], "cat"))
+    assert hits[0u64] == Hit { neuron: 5u32, tier: .Exact, lens: 0u8, pole: 1u8, rank: 0u32 }
+    assert hits.len() == 2u64
+}
+
+test "a neuron keeps its best tier and rank across tokens and blocks" {
+    let first = index_of(0u32, [[(9u32, 0u8, 0u8), (4u32, 0u8, 0u8), (7u32, 1u8, 0u8)]])
+    let second = index_of(1u32, [[(7u32, 0u8, 1u8), (8u32, 0u8, 0u8)], [(3u32, 0u8, 0u8), (4u32, 2u8, 1u8)]])
+    let tokens = [
+        TokenMatch { local: 0u32, tier: .Prefix },
+        TokenMatch { local: 1u32, tier: .Prefix },
+        TokenMatch { local: 2u32, tier: .Exact },
+    ]
+    let hits = neuron_hits([second, first], tokens)
+    let order: Vec<u32> = Vec.new()
+    for i in 0..hits.len() { order.push(hits[i].neuron) }
+    // Exact hits by rank, then prefix hits by rank and neuron id.
+    assert order == [3u32, 4u32, 7u32, 9u32, 8u32]
+    assert hits[1u64] == Hit { neuron: 4u32, tier: .Exact, lens: 2u8, pole: 1u8, rank: 1u32 }
+    assert hits[2u64] == Hit { neuron: 7u32, tier: .Prefix, lens: 0u8, pole: 1u8, rank: 0u32 }
+}
+
+test "the hit cut keeps the best hits" {
+    let many: Vec<(u32, u8, u8)> = Vec.new()
+    for n in 0..MAX_HITS { many.push((n.to_u32(), 0u8, 0u8)) }
+    let index = index_of(0u32, [many, [(900_000u32, 0u8, 0u8)]])
+    let tokens = [TokenMatch { local: 0u32, tier: .Prefix }, TokenMatch { local: 1u32, tier: .Exact }]
+    let hits = neuron_hits([index], tokens)
+    assert hits.len() == MAX_HITS
+    assert hits[0u64].neuron == 900_000u32
+}
+
+test "index blocks needed are the blocks of the matched tokens, once each" {
+    let tokens = [
+        TokenMatch { local: 17u32, tier: .Exact },
+        TokenMatch { local: 0u32, tier: .Prefix },
+        TokenMatch { local: 16u32, tier: .Prefix },
+        TokenMatch { local: 7u32, tier: .Substring },
+    ]
+    assert index_blocks_needed(tokens, 8u32) == [0u32, 16u32]
+}
+
+fn fixture(rel: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read("specs/fixtures/pack/tiny_zstd/$rel")?
+}
+
+// The reference packer built the index from the detail rows, so every hit must be one of them.
+test "hits on the tiny pack point at lens rows of a matched token" {
+    provide { std.sys.Host } {
+        let m = nx.pack.parse_manifest(fixture("manifest.json")?)?
+        let vocab: Vec<nx.pack.VocabBlock> = Vec.new()
+        let index: Vec<nx.pack.TokenIndexBlock> = Vec.new()
+        let details: Vec<nx.pack.DetailBlock> = Vec.new()
+        for i in 0..m.chunks.len() {
+            let e = m.chunks[i]
+            let segment = fixture(m.segments[e.seg.to_u64()].path)?
+            let chunk = nx.pack.open_chunk(e, std.slice.to_vec(segment[e.offset..e.offset + e.length]))?
+            if e.kind == "vocab_block" { vocab.push(nx.pack.VocabBlock.from_chunk(chunk)?) }
+            if e.kind == "token_index" { index.push(nx.pack.TokenIndexBlock.from_chunk(chunk, m)?) }
+            if e.kind == "detail_block" { details.push(nx.pack.DetailBlock.from_chunk(chunk, m)?) }
+        }
+        assert vocab.len() > 1u64 && index.len() > 1u64
+        let tokens = match_tokens(vocab, "cat")
+        assert tokens[0u64].local == 3u32 && tokens[0u64].tier == .Exact
+        let wanted: std.Set<u32> = std.Set.new()
+        for i in 0..tokens.len() { wanted.insert(tokens[i].local) }
+        let rows: std.Set<str> = std.Set.new()
+        let neurons: std.Set<u32> = std.Set.new()
+        for d in 0..details.len() {
+            for r in 0..details[d].lens_nid.len() {
+                if !wanted.contains(details[d].lens_tok[r]) { continue }
+                rows.insert("${details[d].lens_nid[r]}/${details[d].lens_id[r]}/${details[d].lens_pole[r]}")
+                neurons.insert(details[d].lens_nid[r])
+            }
+        }
+        let hits = neuron_hits(index, tokens)
+        assert hits.len() > 0u64 && hits.len() == neurons.len()
+        for i in 0..hits.len() {
+            assert rows.contains("${hits[i].neuron}/${hits[i].lens}/${hits[i].pole}")
+        }
+    }
+}
+
+test "escape shows spaces and control characters" {
+    assert escape_token(" cat") == "␣cat"
+    assert escape_token("  a b ") == "␣␣a b␣"
+    assert escape_token("  ") == "␣␣"
+    assert escape_token("\n") == "\\n"
+    assert escape_token("\ta\r") == "\\ta\\x0d"
+    assert escape_token("a\u{7}") == "a\\x07"
+    assert escape_token("\u{7f}") == "\\x7f"
+    assert escape_token("日本 🦀 e\u{301}") == "日本 🦀 e\u{301}"
+}

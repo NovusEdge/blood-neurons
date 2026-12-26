@@ -1,0 +1,115 @@
+namespace nx.search
+
+pub const MAX_QUERY_BYTES: u64 = 256u64
+pub const MAX_TOKENS: u64 = 4096u64
+pub const MAX_HITS: u64 = 2000u64
+
+@derive(Copy, Eq)
+pub enum Tier { Exact, Prefix, Substring }
+
+@derive(Copy, Eq)
+pub struct TokenMatch { local: u32, tier: Tier }
+
+@derive(Copy, Eq)
+pub struct Hit { neuron: u32, tier: Tier, lens: u8, pole: u8, rank: u32 }
+
+fn tier_order(t: Tier) -> u32 {
+    match t {
+        .Exact => 0u32,
+        .Prefix => 1u32,
+        .Substring => 2u32,
+    }
+}
+
+/// Non-ASCII bytes are kept, so case folding stops at ASCII.
+fn lower_ascii(s: str) -> str {
+    let out = Vec.new<u8>()
+    for i in 0..s.len() { out.push(std.text.ascii_lower(s.byte(i))) }
+    std.text.from_utf8_lossy(out)
+}
+
+/// `q` is already trimmed and lowered, and is not empty.
+fn tier_of(token: str, q: str) -> Option<Tier> {
+    let text = lower_ascii(std.text.trim_start(token))
+    if text == q { return .Some(.Exact) }
+    if std.text.starts_with(text, q) { return .Some(.Prefix) }
+    if std.text.contains(text, q) { return .Some(.Substring) }
+    .None
+}
+
+/// Tokens matching `query`, best tier first and then in tokenizer order.
+pub fn match_tokens(vocab: [nx.pack.VocabBlock], query: str) -> Vec<TokenMatch> {
+    let cut = query[0u64..query.floor_char_boundary(MAX_QUERY_BYTES)].clone()
+    let out: Vec<TokenMatch> = Vec.new()
+    if cut.len() == 0u64 { return out }
+    let q = lower_ascii(std.text.trim(cut))
+    // (tier, tokenizer id, local id)
+    let found: Vec<(u32, u32, u32)> = Vec.new()
+    let tiers: [Tier; 3] = [.Exact, .Prefix, .Substring]
+    for b in 0..vocab.len() {
+        for i in 0..vocab[b].global.len() {
+            let local = vocab[b].first + i.to_u32()
+            let token = vocab[b].text(local)
+            let tier: Option<Tier> = if q.len() > 0u64 {
+                tier_of(token, q)
+            } else if token == cut {
+                // A query of only whitespace, such as "\n", names a token literally.
+                .Some(.Exact)
+            } else {
+                .None
+            }
+            if tier is .Some(t) { found.push((tier_order(t), vocab[b].global[i], local)) }
+        }
+    }
+    found.sort_by { (a: (u32, u32, u32), b: (u32, u32, u32)) -> std.Ordering =>
+        a.0.cmp(b.0).then(a.1.cmp(b.1))
+    }
+    found.truncate(MAX_TOKENS)
+    for i in 0..found.len() { out.push(TokenMatch { local: found[i].2, tier: tiers[found[i].0.to_u64()] }) }
+    out
+}
+
+fn compare_hits(a: Hit, b: Hit) -> std.Ordering {
+    tier_order(a.tier).cmp(tier_order(b.tier)).then(a.rank.cmp(b.rank)).then(a.neuron.cmp(b.neuron))
+}
+
+/// One hit per neuron among the postings of `tokens`, best first. `rank` is the posting's
+/// position in its token's list. A token whose index block is not in `index` adds nothing.
+pub fn neuron_hits(index: [nx.pack.TokenIndexBlock], tokens: [TokenMatch]) -> Vec<Hit> {
+    let best: std.Map<u32, Hit> = std.Map.new()
+    for t in 0..std.num.min<u64>(tokens.len(), MAX_TOKENS) {
+        for b in 0..index.len() {
+            let first = index[b].first
+            let count = index[b].post_off.len() - 1u64
+            if tokens[t].local < first || (tokens[t].local - first).to_u64() >= count { continue }
+            let k = (tokens[t].local - first).to_u64()
+            let start = index[b].post_off[k].to_u64()
+            for j in start..index[b].post_off[k + 1u64].to_u64() {
+                let hit = Hit {
+                    neuron: index[b].post_nid[j],
+                    tier: tokens[t].tier,
+                    lens: index[b].post_lens[j],
+                    pole: index[b].post_pole[j],
+                    rank: (j - start).to_u32(),
+                }
+                if best.get_cloned(hit.neuron) is .Some(kept) && compare_hits(kept, hit) != .Greater { continue }
+                best.insert(hit.neuron, hit)
+            }
+        }
+    }
+    let out = best.values()
+    out.sort_by { (a: Hit, b: Hit) -> std.Ordering => compare_hits(a, b) }
+    out.truncate(MAX_HITS)
+    out
+}
+
+/// First local ids of the token index blocks that hold `tokens`, ascending. `block` is the
+/// manifest's `index.block`.
+pub fn index_blocks_needed(tokens: [TokenMatch], block: u32) -> Vec<u32> {
+    let firsts: std.Set<u32> = std.Set.new()
+    for t in 0..tokens.len() { firsts.insert(tokens[t].local / block * block) }
+    let out: Vec<u32> = Vec.new()
+    for first in firsts.items_view() { out.push(first) }
+    std.slice.sort(mut out)
+    out
+}
