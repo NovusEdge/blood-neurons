@@ -17,14 +17,14 @@ pub fn render_bands(mut f: Frame, cam: Camera, pts: Points, lines: [Line], bands
     bin(mut f, pts, band_rows, band_count)
 
     let sums = f.acc.view_of_mut()
-    sums.fill(0u32)
+    sums.fill(0u16)
     let width = f.w.to_u64()
     for band in 0..band_count {
         let first_row = band * band_rows
         let end_row = std.num.min(first_row + band_rows, height)
         let ids = f.band_points.view_of()[f.band_start[band]..f.band_start[band + 1]]
         splat_band(
-            mut f.acc[first_row * width * 3..end_row * width * 3],
+            mut f.acc[first_row * width * 4..end_row * width * 4],
             width,
             first_row,
             ids,
@@ -110,16 +110,16 @@ fn bin(mut f: Frame, pts: Points, band_rows: u64, band_count: u64) {
 // Writes only the rows of `rows`, which start at image row `first_row`, so that bands can
 // later run in parallel.
 fn splat_band(
-    mut rows: [u32],
+    mut rows: [u16],
     width: u64,
     first_row: u64,
     ids: [u32],
     screen_x: [i32],
     screen_y: [i32],
     pts: Points,
-    kernels: [u32],
+    kernels: [u16],
 ) {
-    let end_row = first_row + rows.len() / (width * 3)
+    let end_row = first_row + rows.len() / (width * 4)
     for id in ids {
         let i = id.to_u64()
         let x = screen_x[i]
@@ -127,70 +127,137 @@ fn splat_band(
         let radius = kernel_radius(pts.size[i])
         let side = (2 * radius + 1).to_u64()
         let variant = ((y & 3) * 4 + (x & 3)).to_u64()
-        let kernel = kernel_offset(pts.size[i]) + variant * side * side
+        let stride = kernel_stride(side)
+        let kernel = kernel_offset(pts.size[i]) + variant * side * stride
         let left = (x >> 2) - radius
         let top = (y >> 2) - radius
-        let color = pts.color[i]
-        let r = color.r.to_u32()
-        let g = color.g.to_u32()
-        let b = color.b.to_u32()
-        // Clip the tap ranges once, not per tap: this loop is most of the frame time.
-        let side_i = side.to_i32()
-        let first_tap_x = std.num.max(-left, 0i32)
-        let end_tap_x = std.num.min(width.to_i32() - left, side_i)
         let first_tap_y = std.num.max(first_row.to_i32() - top, 0i32)
-        let end_tap_y = std.num.min(end_row.to_i32() - top, side_i)
-        if end_tap_x <= first_tap_x || end_tap_y <= first_tap_y { continue }
-        let taps = (end_tap_x - first_tap_x).to_u64()
-        for tap_y in first_tap_y.to_u64()..end_tap_y.to_u64() {
-            let row = (top + tap_y.to_i32()).to_u64() - first_row
-            let at = (row * width + (left + first_tap_x).to_u64()) * 3
-            let from = kernel + tap_y * side + first_tap_x.to_u64()
-            add_taps(mut rows[at..at + taps * 3], kernels[from..from + taps], r, g, b)
+        let end_tap_y = std.num.min(end_row.to_i32() - top, side.to_i32())
+        if end_tap_y <= first_tap_y { continue }
+        let height = (end_tap_y - first_tap_y).to_u64()
+        let row = (top + first_tap_y).to_u64() - first_row
+        let from = (kernel + first_tap_y.to_u64() * stride) * 4
+        let color = pts.color[i]
+        let r = color.r.to_u16()
+        let g = color.g.to_u16()
+        let b = color.b.to_u16()
+        // A whole padded row fits for all but points at the left and right edges.
+        if left < 0 || left.to_u64() + stride > width {
+            add_clipped(mut rows, width, row, left, height, kernels, from, side, r, g, b)
+            continue
+        }
+        let at = (row * width + left.to_u64()) * 4
+        let lit = std.simd.u16x16.from_array([r, g, b, 0u16, r, g, b, 0u16, r, g, b, 0u16, r, g, b, 0u16])
+        // Constant extents per arm let the loops unroll; a band edge takes the last one.
+        match (side, height) {
+            (3u64, 3u64) => add_rect(mut rows, at, width, kernels, from, 4u64, 3u64, lit),
+            (5u64, 5u64) => add_rect(mut rows, at, width, kernels, from, 8u64, 5u64, lit),
+            (7u64, 7u64) => add_rect(mut rows, at, width, kernels, from, 8u64, 7u64, lit),
+            _ => add_rect(mut rows, at, width, kernels, from, stride, height, lit),
         }
     }
 }
 
-// One kernel row: `sums` holds three channels per weight.
-fn add_taps(mut sums: [u32], weights: [u32], r: u32, g: u32, b: u32) {
-    for tap in 0..weights.len() {
-        let weight = weights[tap]
-        sums[tap * 3] = sums[tap * 3] + scale_255(r, weight)
-        sums[tap * 3 + 1] = sums[tap * 3 + 1] + scale_255(g, weight)
-        sums[tap * 3 + 2] = sums[tap * 3 + 2] + scale_255(b, weight)
+// Adds `height` kernel rows of `stride` taps (a multiple of 4), four lanes per tap. The
+// padding taps past the kernel weigh nothing.
+@overflow(wrap) @inline(always)
+fn add_rect(
+    mut rows: [u16],
+    at: u64,
+    width: u64,
+    kernels: [u16],
+    from: u64,
+    stride: u64,
+    height: u64,
+    lit: simd<u16, 16>,
+) {
+    let lanes = stride * 4
+    for y in 0..height {
+        let into = at + y * width * 4
+        let weights = from + y * lanes
+        add_row(mut rows[into..into + lanes], kernels[weights..weights + lanes], lit)
+    }
+}
+
+// `sums` and `weights` have the same length, a multiple of 16.
+@overflow(wrap) @inline(always)
+fn add_row(mut sums: [u16], weights: [u16], lit: simd<u16, 16>) {
+    let done = 0u64
+    while done < weights.len() {
+        // value * weight is at most 255 * 255, so every step fits u16.
+        let t = std.simd.u16x16.load_slice(weights, done) * lit + std.simd.u16x16.splat(128u16)
+        // (t + (t >> 8)) >> 8 is value * weight / 255 rounded, without a divide.
+        let hit = (t + (t >> 8u16)) >> 8u16
+        std.simd.u16x16.sat_add(std.simd.u16x16.load_slice(sums, done), hit).store_slice(mut sums, done)
+        done = done + 16
+    }
+}
+
+// The same sum, one tap at a time, for a kernel that crosses the left or right image edge.
+fn add_clipped(
+    mut rows: [u16],
+    width: u64,
+    first: u64,
+    left: i32,
+    height: u64,
+    kernels: [u16],
+    from: u64,
+    side: u64,
+    r: u16,
+    g: u16,
+    b: u16,
+) {
+    let first_tap = std.num.max(-left, 0i32)
+    let end_tap = std.num.min(width.to_i32() - left, side.to_i32())
+    for y in 0..height {
+        for tap in first_tap..end_tap {
+            let at = ((first + y) * width + (left + tap).to_u64()) * 4
+            let weight = kernels[from + (y * kernel_stride(side) + tap.to_u64()) * 4]
+            rows[at] = rows[at].saturating_add(scale_255(r, weight))
+            rows[at + 1] = rows[at + 1].saturating_add(scale_255(g, weight))
+            rows[at + 2] = rows[at + 2].saturating_add(scale_255(b, weight))
+        }
     }
 }
 
 // value * weight / 255, rounded.
-fn scale_255(value: u32, weight: u32) -> u32 { (value * weight + 127) / 255 }
+fn scale_255(value: u16, weight: u16) -> u16 {
+    ((value.to_u32() * weight.to_u32() + 127) / 255).to_u16()
+}
+
+// Kernel rows are padded with zero weights to whole 16-lane vectors.
+fn kernel_stride(side: u64) -> u64 { (side + 3) / 4 * 4 }
 
 fn kernel_radius(size: u8) -> i32 { std.num.min(size, 2u8).to_i32() + 1 }
 
-// Where a size class starts in the table: 16 variants of 9, 25 and 49 taps.
+// Where a size class starts in the table: 16 variants of 3x4, 5x8 and 7x8 taps.
 fn kernel_offset(size: u8) -> u64 {
     match std.num.min(size, 2u8) {
         0u8 => 0u64,
-        1u8 => 144u64,
-        _ => 544u64,
+        1u8 => 192u64,
+        _ => 832u64,
     }
 }
 
 // Gaussian weights 0..255 with sigma = radius / 2, one variant per quarter-pixel offset
 // (oy * 4 + ox), each row-major.
-fn kernel_table() -> Vec<u32> {
-    let table: Vec<u32> = Vec.with_capacity(1328u64)
+fn kernel_table() -> Vec<u16> {
+    // Each weight four times over, one per accumulator lane, so a row loads as vectors.
+    let table: Vec<u16> = Vec.with_capacity(1728u64 * 4)
     for radius in 1..=3i32 {
         let sigma = radius.to_f32() * 0.5
         let side = 2 * radius + 1
+        let stride = kernel_stride(side.to_u64()).to_i32()
         for variant in 0..16i32 {
             let offset_x = (variant % 4).to_f32() * 0.25
             let offset_y = (variant / 4).to_f32() * 0.25
             for tap_y in 0..side {
-                for tap_x in 0..side {
+                for tap_x in 0..stride {
                     let dx = (tap_x - radius).to_f32() - offset_x
                     let dy = (tap_y - radius).to_f32() - offset_y
                     let w = std.f32.exp(-(dx * dx + dy * dy) / (2.0 * sigma * sigma))
-                    table.push(std.f32.round(255.0 * w).to_u32())
+                    let weight = if tap_x < side { std.f32.round(255.0 * w).to_u16() } else { 0u16 }
+                    for _ in 0..4u64 { table.push(weight) }
                 }
             }
         }
