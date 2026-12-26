@@ -35,7 +35,8 @@ RUN set -eu; cd /tmp; curl -fsSL "$BUN_URL" -o bun.zip; echo "$BUN_SHA256  bun.z
     unzip -q bun.zip; install bun-linux-x64/bun /usr/local/bin/bun; rm -rf bun.zip bun-linux-x64
 
 ENV PATH=/opt/blood:$PATH
-ENV VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+ENV VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+ENV XDG_RUNTIME_DIR=/tmp
 # `sh -l` resets PATH from /etc/profile.
 RUN printf 'export PATH=/opt/blood:$PATH\n' > /etc/profile.d/blood.sh
 COPY wgpu-cc /usr/local/bin/wgpu-cc
