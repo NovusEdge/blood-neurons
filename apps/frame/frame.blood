@@ -1,0 +1,53 @@
+/// The spike's pure parts, apart from `nx.native` so that `blood test` needs no `ui` link: an external
+/// `ui` only compiles with `scripts/native-cc.sh`.
+namespace nx.frame
+
+@derive(Copy)
+pub struct FrameSize {
+    pub w: u64
+    pub h: u64
+}
+
+pub fn parse_size(s: str) -> Option<nx.frame.FrameSize> {
+    let parts = s.split("x")
+    if parts.len() != 2u64 { return Option<nx.frame.FrameSize>.None }
+    try {
+        let w = std.text.parse_u64(parts[0u64])?
+        let h = std.text.parse_u64(parts[1u64])?
+        if w == 0u64 || h == 0u64 { return Option<nx.frame.FrameSize>.None }
+        Option<nx.frame.FrameSize>.Some { value: nx.frame.FrameSize { w, h } }
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => Option<nx.frame.FrameSize>.None
+    }
+}
+
+/// Writes a gradient that moves with `frame`, then white points from an LCG seeded by it: 20,000,
+/// or a quarter of the pixels in a buffer small enough for that many to hide the gradient.
+@overflow(wrap)
+pub fn fill_test_frame(mut px: [u8], w: u64, h: u64, frame: u64) {
+    let y: u64 = 0u64
+    while y < h {
+        let x: u64 = 0u64
+        while x < w {
+            let at = (y * w + x) * 4u64
+            px[at] = ((x + frame) & 255u64).to_u8()
+            px[at + 1u64] = ((y + 2u64 * frame) & 255u64).to_u8()
+            px[at + 2u64] = ((x + y) & 255u64).to_u8()
+            px[at + 3u64] = 255u8
+            x += 1u64
+        }
+        y += 1u64
+    }
+    let state = frame * 2654435761u64 + 1u64
+    let point: u64 = 0u64
+    let points = if w * h < 80000u64 { w * h / 4u64 } else { 20000u64 }
+    while point < points {
+        state = state * 6364136223846793005u64 + 1442695040888963407u64
+        // The high bits: an LCG's low bits have short periods.
+        let at = ((state >> 33u64) % (w * h)) * 4u64
+        px[at] = 255u8
+        px[at + 1u64] = 255u8
+        px[at + 2u64] = 255u8
+        point += 1u64
+    }
+}
