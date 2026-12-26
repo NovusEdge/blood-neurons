@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from nx_tools import engine_msgs as E, recording as R
+from nx_tools import descriptor as D, engine_msgs as E, recording as R
 from nx_tools.make_recordings import build
 
 SPECS = Path(__file__).resolve().parents[3] / "specs" / "fixtures"
@@ -176,3 +176,13 @@ def test_recordings_do_not_depend_on_descriptor_key_order():
         return [reorder(v) for v in x] if isinstance(x, list) else x
 
     assert build(d) == build(reorder(d))
+
+
+def test_recordings_were_built_from_the_committed_descriptor():
+    real = json.loads((SPECS.parents[1] / "descriptors" / "qwen3.5-4b" / "bf16.json").read_text())
+
+    def hello_descriptor(name):
+        return messages(name)[1][1]["result"]["descriptor"]
+
+    assert hello_descriptor("hello_exact.nxr") == real
+    assert D.compare(hello_descriptor("hello_dtype.nxr"), real) == {"result": "marked", "fields": ["dtype"]}
