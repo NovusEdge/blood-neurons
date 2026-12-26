@@ -1,6 +1,9 @@
 #!/bin/sh
 # The full gate. Runs inside the sandbox; new suites are appended here.
 set -eu
+cd "${NX_WORKDIR:-$(dirname "$0")/..}"
+# NX_SANDBOX picks a machine, so it has no effect once inside one.
+export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-$PWD-venv}"
 blood --version | grep -q '0\.0\.23'
 # A fresh sandbox has an empty package cache.
 blood pkg fetch

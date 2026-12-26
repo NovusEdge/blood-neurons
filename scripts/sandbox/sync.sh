@@ -15,6 +15,6 @@ for part in "$tmp"/part.*; do
 done
 # Build caches stay across syncs; every other file is replaced so deletions propagate.
 daytona exec "$name" -- "cd $dir &&
-  find . \\( -name .venv -o -name .blood -o -name target -o -name out -o -name node_modules \\) -prune -o ! -type d -exec rm -f {} + &&
+  find . \\( -name .blood -o -name target -o -name out -o -name node_modules \\) -prune -o ! -type d -exec rm -f {} + &&
   find . -mindepth 1 -type d -empty -delete &&
   base64 -d $upload | tar -xzf - && rm $upload"

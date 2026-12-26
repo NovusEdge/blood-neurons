@@ -7,4 +7,6 @@ cd "$(dirname "$0")/../.."
 # `daytona exec` joins its arguments with spaces and hands the string to a shell,
 # so the command has to arrive as one quoted word.
 quoted=$(printf %s "$*" | sed "s/'/'\\\\''/g")
-exec daytona exec "$name" --cwd "$dir" --timeout 3600 -- "sh -lc '$quoted'"
+# The venv lives beside the synced tree, so a sync never costs a reinstall.
+exec daytona exec "$name" --cwd "$dir" --timeout 3600 -- \
+  "NX_SANDBOX=$name NX_WORKDIR=$dir UV_PROJECT_ENVIRONMENT=$venv sh -lc '$quoted'"
