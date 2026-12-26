@@ -1,0 +1,8 @@
+Package {
+    name: "nx.packer"
+    entry: "nx.packer.main"
+    deps: [
+        Dep { name: "nx.formats" }
+        Dep { name: "arrow", source: .Blood }
+    ]
+}

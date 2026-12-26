@@ -1,0 +1,6 @@
+namespace nx.packer
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: nx-packer <dataset-dir> <pack-dir>")
+    2u8
+}

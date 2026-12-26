@@ -1,0 +1,12 @@
+worktrees/
+data/
+out/
+.blood/
+target/
+tools/py/.venv/
+node_modules/
+.sync.*
+.superpowers/
+.docket/*.lock
+*.wasm
+!specs/fixtures/**/*.wasm
