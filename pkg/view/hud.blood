@@ -13,7 +13,7 @@ priv fn draw_hud(s: nx.app.State, u: UiState, mut v: ui.View<ViewMsg>) {
 fn hud_lines(s: nx.app.State, u: UiState) -> Vec<str> {
     let out: Vec<str> = Vec.new()
     let frame_ms = if u.fps > 0.0 { 1000.0 / u.fps } else { 0.0 }
-    out.push("frame $frame_ms ms")
+    out.push("frame ${decimal(frame_ms, 1u32)} ms")
     out.push("points ${u.points}")
     let loaded = 0u64
     for slot in s.map_slots { if slot == .Ready { loaded += 1u64 } }

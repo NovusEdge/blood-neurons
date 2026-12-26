@@ -1,0 +1,4 @@
+{"format": "nx.registry", "version": 1, "models": [
+  {"name": "Qwen3.5-4B", "variant": "bf16", "descriptor_hash": "2617b7b1aa8981ce69cce99b8b56bec4e7849ca5777b9cbb0dc9dd7ba2fa483f",
+   "neurons": 294912, "pack": "qwen3.5-4b/bf16/"}
+]}

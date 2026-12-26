@@ -16,6 +16,9 @@ priv fn draw_topbar(s: nx.app.State, u: UiState, mut v: ui.View<ViewMsg>) {
         v.field("search", "Search tokens", u.query_draft, ui.FieldSpec { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 30.0 } },
             |move text: str| -> ViewMsg { .Draft { text } })
         v.on_key(.Enter, ui.Mods {}, .Cmd { c: nx.app.Command.Search { query: u.query_draft.clone() } })
+        // A single-line field leaves Up and Down to the window's pan keys, except on macOS.
+        v.on_key(.Up, ui.Mods {}, .Nothing)
+        v.on_key(.Down, ui.Mods {}, .Nothing)
         if s.manifest is .Some(m) {
             for i in 0..m.lenses.len() {
                 let style = if m.lenses[i].id == s.lens { active } else { ui.StyleId.none() }

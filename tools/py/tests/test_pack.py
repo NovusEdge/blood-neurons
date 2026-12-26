@@ -121,6 +121,7 @@ def test_validator_catches_a_header_kind_that_differs_from_the_manifest(tmp_path
     ("V00000008", _set("global", 0, 1), "ascend across blocks"),
     ("T00000000", _set("post_off", -1, 0), "post_off"),
     ("T00000000", _reverse("post_nid"), "post_nid"),
+    ("T00000000", _set("post_pole", 0, 255), "no lens row"),
     ("overview", _reverse("top_b"), "not ordered by brightness"),
     # Neuron 0's rows are 0: 0.75 to 1; 1 and 2: the two kinds of the 0.1 link to 8; 3: 0.1 to 9.
     ("D0000000000", _swap_link_rows(1, 2), "out of order"),

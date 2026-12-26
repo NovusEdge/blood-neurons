@@ -1,0 +1,176 @@
+namespace nx.render
+
+// Disc radii the tables cover: SPHERE_FROM up to MAX_RADIUS plus the class boost.
+const SPHERE_LEAST: i32 = 3i32
+const SPHERE_MOST: i32 = 98i32
+// Above this a quarter of a pixel no longer shows, so there is one variant.
+const SUBPIXEL_MOST: i32 = 10i32
+// A tap less covered than this, in 1/255, neither shows nor hides what is behind it.
+const COVERED: u32 = 96u32
+const NO_DISC: u64 = 18446744073709551615u64
+
+/// Per radius and quarter-pixel offset: what each tap of a lit sphere looks like, and which
+/// taps of each row the disc covers.
+struct Spheres {
+    /// Coverage | diffuse << 8 | highlight << 16, each 0..255, row-major per variant.
+    taps: Vec<u32>,
+    /// First covered tap and the one past the last, per row of each variant.
+    rows: Vec<(u8, u8)>,
+    tap_start: Vec<u64>,
+    row_start: Vec<u64>,
+}
+
+// Where a disc of `radius` at quarter-pixel (x, y) falls: its variant and top left pixel.
+fn place(x: i32, y: i32, radius: i32) -> (u64, i32, i32) {
+    if radius > SUBPIXEL_MOST {
+        return (0u64, ((x + 2) >> 2) - radius, ((y + 2) >> 2) - radius)
+    }
+    (((y & 3) * 4 + (x & 3)).to_u64(), (x >> 2) - radius, (y >> 2) - radius)
+}
+
+// Light from the upper left, a little in front.
+fn shade_tap(dx: f32, dy: f32, radius: f32) -> u32 {
+    let distance = std.f32.sqrt(dx * dx + dy * dy)
+    let coverage = std.f32.clamp(radius - distance + 0.5, 0.0, 1.0)
+    let nx = dx / radius
+    let ny = -dy / radius
+    let nz = std.f32.sqrt(std.f32.max(1.0 - nx * nx - ny * ny, 0.0))
+    let lambert = std.f32.max(-0.45 * nx + 0.6 * ny + 0.66 * nz, 0.0)
+    // The rim term darkens the edge even on the lit side.
+    let diffuse = (0.3 + 0.7 * lambert) * (0.5 + 0.5 * nz)
+    // Halfway between the light and the eye.
+    let facing = std.f32.max(-0.247 * nx + 0.329 * ny + 0.911 * nz, 0.0)
+    let squared = facing * facing
+    let fourth = squared * squared
+    let eighth = fourth * fourth
+    let sixteenth = eighth * eighth
+    let highlight = 0.55 * sixteenth * eighth
+    let c = std.f32.round(255.0 * coverage).to_u32()
+    let d = std.f32.round(255.0 * std.f32.min(diffuse, 1.0)).to_u32()
+    let h = std.f32.round(255.0 * highlight).to_u32()
+    c | (d << 8u32) | (h << 16u32)
+}
+
+const UNBUILT: u64 = 18446744073709551615u64
+
+fn Spheres.new() -> Spheres {
+    Spheres {
+        taps: Vec.new(),
+        rows: Vec.new(),
+        tap_start: Vec.filled(SPHERE_MOST.to_u64() + 1, UNBUILT),
+        row_start: Vec.filled(SPHERE_MOST.to_u64() + 1, 0u64),
+    }
+}
+
+// Tables are built on first use: all radii up front is over a million taps, and most frames use a
+// handful.
+fn Spheres.ensure(mut s: Spheres, radius: i32) {
+    if s.tap_start[radius.to_u64()] != UNBUILT { return }
+    s.tap_start[radius.to_u64()] = s.taps.len()
+    s.row_start[radius.to_u64()] = s.rows.len()
+    let side = 2 * radius + 1
+    let variants = if radius > SUBPIXEL_MOST { 1i32 } else { 16i32 }
+    for variant in 0..variants {
+        let offset_x = (variant % 4).to_f32() * 0.25
+        let offset_y = (variant / 4).to_f32() * 0.25
+        for tap_y in 0..side {
+            let first = side
+            let end = 0i32
+            for tap_x in 0..side {
+                let tap = shade_tap(
+                    (tap_x - radius).to_f32() - offset_x,
+                    (tap_y - radius).to_f32() - offset_y,
+                    radius.to_f32(),
+                )
+                s.taps.push(tap)
+                if (tap & 255u32) >= COVERED {
+                    first = std.num.min(first, tap_x)
+                    end = tap_x + 1
+                }
+            }
+            s.rows.push((first.to_u8(), end.to_u8()))
+        }
+    }
+}
+
+// Depth-tests every disc into `nearest` and clears the glow under them.
+fn splat_discs(mut f: Frame, pts: Points) {
+    let discs = false
+    for i in 0..f.projected {
+        if f.depth[i] < 0.0 { continue }
+        let radius = f.radius[i].to_i32()
+        if !is_disc(pts.look, radius - class_boost(pts.size[i])) { continue }
+        if !discs {
+            let nearest = f.nearest.view_of_mut()
+            nearest.fill(NO_DISC)
+            discs = true
+        }
+        f.spheres.ensure(radius)
+        splat_disc(mut f, i, radius)
+    }
+    f.has_discs = discs
+    if !discs { return }
+    for at in 0..f.nearest.len() {
+        if f.nearest[at] == NO_DISC { continue }
+        f.acc[at * 4] = 0u16
+        f.acc[at * 4 + 1] = 0u16
+        f.acc[at * 4 + 2] = 0u16
+    }
+}
+
+fn splat_disc(mut f: Frame, i: u64, radius: i32) {
+    let (variant, left, top) = place(f.screen_x[i], f.screen_y[i], radius)
+    let side = 2 * radius + 1
+    let key = (std.f32.to_bits(f.depth[i]).to_u64() << 32u64) | i
+    let width = f.w.to_i32()
+    let first_row = std.num.max(-top, 0i32)
+    let end_row = std.num.min(f.h.to_i32() - top, side)
+    let rows_from = f.spheres.row_start[radius.to_u64()] + variant * side.to_u64()
+    for tap_y in first_row..end_row {
+        let (first, end) = f.spheres.rows[rows_from + tap_y.to_u64()]
+        let from = std.num.max(left + first.to_i32(), 0i32)
+        let to = std.num.min(left + end.to_i32(), width)
+        if to <= from { continue }
+        let line = (top + tap_y).to_u64() * width.to_u64()
+        for at in line + from.to_u64()..line + to.to_u64() { f.nearest[at] = std.num.min(f.nearest[at], key) }
+    }
+}
+
+// Writes the nearest sphere of each pixel over the tonemapped image. Lines already there stay
+// where they are brighter.
+fn shade_discs(mut f: Frame, pts: Points) {
+    if !f.has_discs { return }
+    let shading = if pts.look.style == .Flat { 0.0 } else { std.f32.clamp(pts.look.shading, 0.0, 1.0) }
+    let strength = (shading * 256.0).to_u32()
+    let width = f.w.to_u64()
+    for at in 0..width * f.h.to_u64() {
+        let key = f.nearest[at]
+        if key == NO_DISC { continue }
+        let i = key & 4294967295u64
+        let radius = f.radius[i].to_i32()
+        let (variant, left, top) = place(f.screen_x[i], f.screen_y[i], radius)
+        let side = (2 * radius + 1).to_u64()
+        let tap_x = ((at % width).to_i32() - left).to_u64()
+        let tap_y = ((at / width).to_i32() - top).to_u64()
+        let tap = f.spheres.taps[f.spheres.tap_start[radius.to_u64()] + variant * side * side + tap_y * side + tap_x]
+        let coverage = tap & 255u32
+        let diffuse = 255u32 - ((strength * (255u32 - ((tap >> 8u32) & 255u32))) >> 8u32)
+        let highlight = (strength * (tap >> 16u32)) >> 8u32
+        let fade = f.fade[i].to_u32()
+        let color = pts.color[i]
+        let channels = [color.r, color.g, color.b]
+        for k in 0..3u64 {
+            let lit = std.num.min((channels[k].to_u32() * diffuse) / 255u32 + highlight, 255u32)
+            let value = ((((lit * fade) >> 8u32) * coverage) / 255u32).to_u8()
+            f.rgba[at * 4 + k] = std.num.max(f.rgba[at * 4 + k], value)
+        }
+    }
+}
+
+// The point whose disc covers pixel position (x, y) of the last render.
+fn Frame.disc_at(f: Frame, x: f32, y: f32) -> Option<u32> {
+    if !f.has_discs || !(x >= 0.0 && x < f.w.to_f32() && y >= 0.0 && y < f.h.to_f32()) { return .None }
+    let key = f.nearest[y.to_u64() * f.w.to_u64() + x.to_u64()]
+    if key == NO_DISC { return .None }
+    .Some((key & 4294967295u64).to_u32())
+}

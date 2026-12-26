@@ -23,6 +23,7 @@ URL = BASE + "?hud=1&debug=1"
 QUERY = os.environ.get("NX_QUERY", " cat")
 OUT = Path(__file__).resolve().parents[3] / "out" / "web"
 
+SIZE_SLIDER_ABOVE_STYLE = 185
 TEXTS = "() => window.__nxFrame?.texts ?? []"
 SLOT = "() => window.__nxFrame?.surfaces.find(s => s.slotId === 1 && s.visible)?.rect"
 # Backing size of the map canvas, and how many pixels differ from its top left one.
@@ -34,6 +35,17 @@ MAP = """() => {
   return { w: c.width, h: c.height, drawn }
 }"""
 PIXELS = "() => document.getElementById('map').toDataURL()"
+# Brightness-weighted centre of what is drawn, in backing pixels.
+CENTRE = """() => {
+  const c = document.getElementById('map')
+  const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data
+  let x = 0, y = 0, sum = 0
+  for (let i = 0; i < d.length; i += 4) {
+    const w = d[i] + d[i + 1] + d[i + 2]
+    x += w * ((i / 4) % c.width); y += w * Math.floor(i / 4 / c.width); sum += w
+  }
+  return [x / sum, y / sum]
+}"""
 
 
 def fetch_json(path):
@@ -58,6 +70,100 @@ def map_changes(page, action):
     before = page.evaluate(PIXELS)
     action()
     page.wait_for_function("before => document.getElementById('map').toDataURL() !== before", arg=before, timeout=5000)
+
+
+def shift(page, action):
+    """How far `action` moved the drawn picture. The pointer is parked on the top bar for both
+    readings, because a hovered neuron's link lines outweigh the points."""
+
+    def centre():
+        page.mouse.move(900, 10)
+        page.wait_for_timeout(300)
+        return page.evaluate(CENTRE)
+
+    before = centre()
+    map_changes(page, action)
+    after = centre()
+    return [round(after[0] - before[0], 1), round(after[1] - before[1], 1)]
+
+
+def check_pan(page, check):
+    """The rail's Pan tool drags the picture with the pointer, and an arrow key moves the camera its
+    way."""
+    x, y, w, h = page.evaluate(SLOT)
+    # Framing leaves only a few percent of margin, and a point panned off screen drags the centre
+    # the other way.
+    zoom_out = page.get_by_role("button", name="-", exact=True)
+    for _ in range(2):
+        map_changes(page, lambda: click(page, zoom_out))
+        page.wait_for_timeout(1000)
+    click(page, page.get_by_role("button", name="Pan", exact=True))
+
+    def drag():
+        page.mouse.move(x + w / 2, y + h / 2)
+        page.mouse.down()
+        page.mouse.move(x + w / 2 + 24, y + h / 2 + 12, steps=6)
+        page.mouse.up()
+
+    moved = shift(page, drag)
+    # A pan is exact at the target's depth only, and nearer points move further.
+    check(12 < moved[0] < 40 and 4 < moved[1] < 22, f"a (24, 12) pan drag moved the picture by {moved}")
+    click(page, page.get_by_role("button", name="Orbit", exact=True))
+    arrowed = shift(page, lambda: page.keyboard.press("ArrowRight"))
+    check(arrowed[0] < -15 and abs(arrowed[1]) < 12, f"ArrowRight moved the picture by {arrowed}")
+    try:
+        map_changes(page, lambda: page.keyboard.press("f"))
+    except Exception:
+        check(False, "F did not recentre")
+    page.wait_for_timeout(1500)
+    return {"drag": moved, "arrow": arrowed}
+
+
+def check_settings(page, check):
+    """A slider changes the map while it is dragged, and nothing on the flyout or the rail moves the
+    camera."""
+    page.mouse.move(900, 10)
+    page.wait_for_timeout(300)
+    page.screenshot(path=OUT / "e2e-spheres.png")
+    settings = page.get_by_role("button", name="Settings", exact=True)
+    slot = page.evaluate(SLOT)
+    click(page, settings)
+    page.get_by_role("button", name="Sphere", exact=True).wait_for(state="attached", timeout=5000)
+    check(page.evaluate(SLOT) == slot, "opening the flyout took room from the map")
+    # The sliders have no mirror node; the style buttons under them do.
+    style = page.get_by_role("button", name="Sphere", exact=True).bounding_box()
+    left, y = style["x"], style["y"] - SIZE_SLIDER_ABOVE_STYLE
+
+    def drag_size():
+        page.mouse.move(left + 72, y)
+        page.mouse.down()
+        page.mouse.move(left + 192, y, steps=6)
+
+    try:
+        map_changes(page, drag_size)
+    except Exception:
+        check(False, "dragging the size slider did not change the map")
+    page.mouse.up()
+    page.wait_for_timeout(300)
+    page.screenshot(path=OUT / "e2e-settings.png")
+
+    rail = page.get_by_role("button", name="Orbit", exact=True).bounding_box()
+    # The flyout's "Style" heading, and the rail's first button.
+    for x0, y0 in [(left + 72, style["y"] - 18), (rail["x"] + 16, rail["y"] + 16)]:
+        page.mouse.move(x0, y0)
+        page.wait_for_timeout(300)
+        before = page.evaluate(PIXELS)
+        page.mouse.down()
+        page.mouse.move(x0 + 120, y0 + 20, steps=6)
+        page.mouse.up()
+        page.mouse.move(x0, y0)
+        page.mouse.wheel(0, 120)
+        page.wait_for_timeout(700)
+        check(page.evaluate(PIXELS) == before, f"a drag or wheel at {(x0, y0)} moved the map")
+    click(page, page.get_by_role("button", name="Reset to defaults"))
+    page.wait_for_timeout(300)
+    click(page, settings)
+    page.wait_for_timeout(500)
 
 
 def check_shape(page, check):
@@ -102,6 +208,11 @@ def main():
         wait_text(page, f"^map chunks {layers} of {layers}$", 60000)
         page.wait_for_timeout(1500)
         report["overview"] = check_shape(page, check)
+        # The FlyToLayer commands above left the camera on the last layer.
+        check(page.evaluate("() => window.__nxCommand({Home: {}})"), "Home refused")
+        page.wait_for_timeout(2000)
+        report["pan"] = check_pan(page, check)
+        check_settings(page, check)
 
         # The HUD draws over the bottom left of the map, so a map canvas on top would hide it.
         corner = {"x": 0, "y": 720 - 140, "width": 260, "height": 140}

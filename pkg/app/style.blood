@@ -4,7 +4,8 @@ namespace nx.app
 // nx.view depends on this package.
 
 /// Brightness 0 and 255 of the ramp; the 254 steps between are linear.
-pub const RAMP_LOW: nx.render.Rgb = nx.render.Rgb { r: 22u8, g: 34u8, b: 110u8 }
+// The low end is what every neuron of a weight-only pack is drawn in, so it has to read on black.
+pub const RAMP_LOW: nx.render.Rgb = nx.render.Rgb { r: 70u8, g: 116u8, b: 204u8 }
 pub const RAMP_HIGH: nx.render.Rgb = nx.render.Rgb { r: 255u8, g: 238u8, b: 208u8 }
 
 pub const AMBER: nx.render.Rgb = nx.render.Rgb { r: 255u8, g: 176u8, b: 0u8 }
@@ -13,12 +14,14 @@ pub const GREEN: nx.render.Rgb = nx.render.Rgb { r: 80u8, g: 220u8, b: 120u8 }
 pub const TEAL: nx.render.Rgb = nx.render.Rgb { r: 40u8, g: 196u8, b: 188u8 }
 pub const ROSE: nx.render.Rgb = nx.render.Rgb { r: 240u8, g: 92u8, b: 128u8 }
 
-pub fn ramp(brightness: u8) -> nx.render.Rgb {
+pub fn ramp(brightness: u8) -> nx.render.Rgb { ramp_between(RAMP_LOW, brightness) }
+
+fn ramp_between(low: nx.render.Rgb, brightness: u8) -> nx.render.Rgb {
     let t = brightness.to_u32()
     nx.render.Rgb {
-        r: mix_channel(RAMP_LOW.r, RAMP_HIGH.r, t),
-        g: mix_channel(RAMP_LOW.g, RAMP_HIGH.g, t),
-        b: mix_channel(RAMP_LOW.b, RAMP_HIGH.b, t),
+        r: mix_channel(low.r, RAMP_HIGH.r, t),
+        g: mix_channel(low.g, RAMP_HIGH.g, t),
+        b: mix_channel(low.b, RAMP_HIGH.b, t),
     }
 }
 

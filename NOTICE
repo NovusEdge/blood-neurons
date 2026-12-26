@@ -1,0 +1,38 @@
+The neuron explorer's datasets and app packs contain third-party data. The
+code is licensed under LICENSE; the data keeps the licences below.
+
+1. Qwen3.5-4B experimental neuron catalog
+   https://huggingface.co/datasets/bubskee/qwen3.5-4b-neuron-catalog
+   Revision 30257a4b4200d851bcabc74343076488e67c3aea
+   Apache License 2.0. Its NOTICE:
+
+   Qwen3.5-4B experimental neuron catalog
+   Qwen3.5 adaptation, reader, fitting, catalog, validation and packaging: bubskee, 2026.
+
+   The S-lens estimator is based on stdlogits/neuron-lens, by a9lim and
+   treetowntree, MIT License, commit 07fdf454c3479b57d0919f54ddc81837130a02cd.
+   https://github.com/stdlogits/neuron-lens
+   Its complete license is retained in validation/upstream-neuron-lens-LICENSE.
+
+   Chunked DeltaNet equations and archived native model implementation derive
+   from Hugging Face Transformers modeling_qwen3_5.py, Copyright 2025 The Qwen
+   Team, Alibaba Group and HuggingFace Inc., Apache-2.0.
+   The native implementation remains in the cited Transformers and S-lens source releases; no native model implementation is redistributed in this catalog.
+
+   The frozen base model is Qwen/Qwen3.5-4B, Apache-2.0. No base-model weights
+   are redistributed here. The RelP rules follow the R-lens/RelP lineage
+   described in the model card and upstream source.
+
+   Fit inputs came from HuggingFaceFW/dclm_100BT-shuffled at the pinned revision
+   in provenance/fit-documents.json. No raw fitting text or token sequences are
+   bundled. The source data retain their own licenses and attribution.
+
+2. neuron-explorer caches
+   https://github.com/lyramakesmusic/neuron-explorer
+   Commit 7ec363d2d9686802a1b4aa7c6d8a2627b1759159
+   MIT License, Copyright (c) 2026 lyramakesmusic
+
+3. Qwen3.5-4B tokenizer vocabulary
+   https://huggingface.co/Qwen/Qwen3.5-4B
+   Revision 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+   Apache License 2.0, Copyright 2026 Alibaba Cloud

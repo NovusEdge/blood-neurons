@@ -9,9 +9,11 @@ pub fn Frame.screen_of(f: Frame, i: u64) -> Option<(f32, f32, f32)> {
     .Some((x, y, f.depth[i]))
 }
 
-/// The index of the visible point nearest to (x, y) within `radius_px`; equal distances go to
-/// the nearer depth, then the lower index. `pts` must be the points of the last `render`.
+/// The point whose disc covers (x, y), otherwise the visible point nearest to it within
+/// `radius_px`; equal distances go to the nearer depth, then the lower index. `pts` must be the
+/// points of the last `render`.
 pub fn pick(f: Frame, pts: Points, x: f32, y: f32, radius_px: f32) -> Option<u32> {
+    if f.disc_at(x, y) is .Some(i) { return .Some(i) }
     let best: Option<u32> = .None
     let best_distance = radius_px * radius_px
     let best_depth = std.f32.INFINITY

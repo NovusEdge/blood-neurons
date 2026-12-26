@@ -8,13 +8,14 @@ pub fn render(mut f: Frame, cam: Camera, pts: Points, lines: [Line]) {
 /// than 8 rows are merged.
 pub fn render_bands(mut f: Frame, cam: Camera, pts: Points, lines: [Line], bands: u32) {
     let view = View.new(cam, f.w, f.h)
-    project(mut f, view, pts)
+    let crowd = project(mut f, view, cam.distance, pts)
+    f.dim = dim_for(f, pts.look, crowd)
 
     let height = f.h.to_u64()
     let wanted = std.num.max(bands, 1u32).to_u64()
     let band_rows = std.num.max((height + wanted - 1) / wanted, MIN_BAND_ROWS)
     let band_count = (height + band_rows - 1) / band_rows
-    bin(mut f, pts, band_rows, band_count)
+    bin(mut f, pts, crowd, band_rows, band_count)
 
     let sums = f.acc.view_of_mut()
     sums.fill(0u16)
@@ -30,25 +31,126 @@ pub fn render_bands(mut f: Frame, cam: Camera, pts: Points, lines: [Line], bands
             ids,
             f.screen_x.view_of(),
             f.screen_y.view_of(),
+            f.radius.view_of(),
+            f.fade.view_of(),
+            f.dim,
             pts,
             f.kernels.view_of(),
         )
     }
+    splat_discs(mut f, pts)
+    // Lines go in after the discs have cleared what is under them, so they cross in front.
     for line in lines { draw_line(mut f, view, line) }
     tonemap(mut f)
+    shade_discs(mut f, pts)
 }
 
-fn project(mut f: Frame, view: View, pts: Points) {
+// Radii are in pixels. A disc of `SPHERE_FROM` or more is a shaded sphere that hides what is
+// behind it; anything smaller is an additive Gaussian, which keeps a dense pack a cloud.
+const SPHERE_FROM: i32 = 3i32
+const MAX_RADIUS: i32 = 96i32
+// The kernel table's largest, less the two pixels of class boost.
+const MAX_GLOW_RADIUS: i32 = 6i32
+const DEFAULT_MIN_PX: i32 = 2i32
+// Kernel taps one frame may spend on glow points. Their radius ceiling comes down with the number
+// of points on screen, to stay inside it.
+const TAP_BUDGET: f32 = 2000000.0
+// Taps one frame may spend on discs. Past it every disc shrinks by one factor, which keeps
+// perspective, and those that fall under `SPHERE_FROM` become glow.
+const DISC_BUDGET: f32 = 2500000.0
+
+const TILE: u32 = 16u32
+// How many times a pixel of a dense patch may be covered before its points are dimmed, and the
+// least they are dimmed to. Without this a real pack saturates to a white blob at the home view.
+const TARGET_HITS: f32 = 1.0
+const MIN_DIM: f32 = 0.06
+// Class 0 points beyond the target fade with the square of the depth ratio, down to this. A view
+// along the layers would otherwise stack all of them into a white block.
+const MIN_FADE: f32 = 0.3
+
+fn tile_count(w: u32, h: u32) -> u64 {
+    ((w + TILE - 1) / TILE).to_u64() * ((h + TILE - 1) / TILE).to_u64()
+}
+
+// Before the floor and ceiling that depend on the number of points on screen.
+fn point_radius(world: f32, focal: f32, depth: f32) -> i32 {
+    std.f32.clamp(world * focal / depth, 1.0, MAX_RADIUS.to_f32()).to_i32()
+}
+
+// `size` 1 and 2 are drawn that much larger.
+fn class_boost(size: u8) -> i32 { std.num.min(size, 2u8).to_i32() }
+
+fn on_screen(f: Frame, x: i32, y: i32, radius: i32) -> bool {
+    let column = x >> 2
+    let row = y >> 2
+    column + radius >= 0 && column - radius < f.w.to_i32() && row + radius >= 0 && row - radius < f.h.to_i32()
+}
+
+// In 1/256, for a depth beyond the target's.
+fn fade_of(target: f32, depth: f32) -> u16 {
+    let ratio = target / depth
+    (std.f32.clamp(ratio * ratio, MIN_FADE, 1.0) * 256.0).to_u16()
+}
+
+// What `bin` needs to settle the radii, and what `dim_for` needs to know about them.
+struct Crowd {
+    floor: i32,
+    ceiling: i32,
+    // In 1/256, what disc radii are multiplied by to stay inside `DISC_BUDGET`.
+    disc_scale: i32,
+    // Fade summed over the visible class 0 points, by their depth radius.
+    fades: [u64; 97],
+}
+
+// The radius a point of depth radius `base` is drawn at, before the class boost.
+fn settled(look: Look, crowd: Crowd, base: i32) -> i32 {
+    let glow = std.num.clamp(base, crowd.floor, crowd.ceiling)
+    if look.style == .Glow { return std.num.min(glow, MAX_GLOW_RADIUS) }
+    let min_px = std.num.clamp(look.min_px.to_i32(), 1i32, MAX_RADIUS)
+    let wanted = std.num.max(base, min_px)
+    if wanted < SPHERE_FROM { return std.num.min(glow, SPHERE_FROM - 1) }
+    let scaled = (wanted * crowd.disc_scale) >> 8
+    // A minimum of a sphere's size is asked for, and holds past the budget.
+    let least = if min_px >= SPHERE_FROM { min_px } else { 0i32 }
+    let radius = std.num.max(scaled, least)
+    if radius >= SPHERE_FROM { radius } else { std.num.min(glow, SPHERE_FROM - 1) }
+}
+
+fn is_disc(look: Look, radius_before_boost: i32) -> bool {
+    look.style != .Glow && radius_before_boost >= SPHERE_FROM
+}
+
+// The least and greatest radius with `visible` points on screen.
+fn crowd_limits(look: Look, visible: u64) -> (i32, i32) {
+    let side = std.f32.sqrt(TAP_BUDGET / std.num.max(visible, 1u64).to_f32())
+    let cap = std.num.clamp(((side - 1.0) * 0.5).to_i32(), 1i32, MAX_RADIUS)
+    let min_px = std.num.clamp(look.min_px.to_i32(), 1i32, MAX_RADIUS)
+    // A minimum raised above the default is asked for, and holds at any count.
+    let floor = if min_px > DEFAULT_MIN_PX { min_px } else { std.num.min(min_px, cap) }
+    (floor, std.num.max(cap, floor))
+}
+
+fn project(mut f: Frame, view: View, target_depth: f32, pts: Points) -> Crowd {
     let n = pts.pos.len()
     f.reserve_points(n)
     let width = f.w.to_f32()
     let height = f.h.to_f32()
+    let columns = ((f.w + TILE - 1) / TILE).to_i32()
+    let rows = ((f.h + TILE - 1) / TILE).to_i32()
+    let tiles = f.tiles.view_of_mut()
+    tiles.fill(0u8)
+    let fades = [0u64; 97]
+    let visible = 0u64
+    let disc_taps = 0u64
+    let min_px = std.num.clamp(pts.look.min_px.to_i32(), 1i32, MAX_RADIUS)
     for i in 0..n {
         f.depth[i] = -1.0
         let c = view.to_camera(pts.pos[i])
         if !(c.z >= NEAR) { continue }
         let (px, py) = view.to_screen(c)
-        let radius = kernel_radius(pts.size[i])
+        let base = point_radius(pts.look.radius, view.focal, c.z)
+        // The largest this point can end up.
+        let radius = std.num.max(base, min_px) + class_boost(pts.size[i])
         // Positive tests, so that NaN is culled. The margin also keeps the integer
         // conversion below in range.
         let margin = radius.to_f32() + 1.0
@@ -58,34 +160,81 @@ fn project(mut f: Frame, view: View, pts: Points) {
         // Quarter pixels, measured from the centre of pixel 0.
         let x = std.f32.floor((px - 0.5) * 4.0 + 0.5).to_i32()
         let y = std.f32.floor((py - 0.5) * 4.0 + 0.5).to_i32()
-        let column = x >> 2
-        let row = y >> 2
-        if column + radius < 0 || column - radius >= f.w.to_i32() { continue }
-        if row + radius < 0 || row - radius >= f.h.to_i32() { continue }
+        if !on_screen(f, x, y, radius) { continue }
         f.screen_x[i] = x
         f.screen_y[i] = y
         f.depth[i] = c.z
+        f.radius[i] = base.to_u8()
+        visible += 1u64
+        let wanted = std.num.max(base, min_px)
+        if pts.look.style != .Glow && wanted >= SPHERE_FROM {
+            disc_taps += ((2 * wanted + 1) * (2 * wanted + 1)).to_u64()
+        }
+        let fade = if pts.size[i] != 0u8 || c.z <= target_depth { 256u16 } else { fade_of(target_depth, c.z) }
+        f.fade[i] = fade
+        if pts.size[i] != 0u8 { continue }
+        fades[base.to_u64()] += fade.to_u64()
+        // Quarter pixels to tiles: x / (4 * TILE).
+        let tile_x = std.num.clamp(x >> 6, 0i32, columns - 1)
+        let tile_y = std.num.clamp(y >> 6, 0i32, rows - 1)
+        f.tiles[(tile_y * columns + tile_x).to_u64()] = 1u8
     }
     f.projected = n
+    let (floor, ceiling) = crowd_limits(pts.look, visible)
+    let share = DISC_BUDGET / std.num.max(disc_taps, 1u64).to_f32()
+    let disc_scale = (std.f32.min(std.f32.sqrt(share), 1.0) * 256.0).to_i32()
+    Crowd { floor, ceiling, disc_scale, fades }
+}
+
+// The colour scale at which the pixels the glow points occupy are covered about TARGET_HITS times.
+fn dim_for(f: Frame, look: Look, crowd: Crowd) -> u16 {
+    let occupied = 0u64
+    for i in 0..tile_count(f.w, f.h) { occupied += f.tiles[i].to_u64() }
+    if occupied == 0u64 { return 256u16 }
+    // Sum of (10 sigma)^2 x fade. An integer, so that the image does not depend on the order of
+    // the points.
+    let spread = 0u64
+    for base in 1..=MAX_RADIUS {
+        let radius = settled(look, crowd, base)
+        if is_disc(look, radius) { continue }
+        let sigma = (5 * std.num.min(radius, MAX_GLOW_RADIUS) + 4).to_u64()
+        spread += sigma * sigma * crowd.fades[base.to_u64()]
+    }
+    if spread == 0u64 { return 256u16 }
+    // A Gaussian covers 2 pi sigma^2 full pixels.
+    let covered = 6.2831853 * spread.to_f32() / 25600.0
+    let hits = covered / (occupied * (TILE * TILE).to_u64()).to_f32()
+    let dim = std.f32.clamp(TARGET_HITS / hits, MIN_DIM, 1.0)
+    (dim * 256.0).to_u16()
 }
 
 // The first and last band that a visible point's kernel touches.
-fn band_span(f: Frame, i: u64, size: u8, band_rows: u64) -> (u64, u64) {
+fn band_span(f: Frame, i: u64, band_rows: u64) -> (u64, u64) {
     let row = f.screen_y[i] >> 2
-    let radius = kernel_radius(size)
+    let radius = f.radius[i].to_i32()
     let top = std.num.max(row - radius, 0i32).to_u64()
     let bottom = std.num.min(row + radius, f.h.to_i32() - 1).to_u64()
     (top / band_rows, bottom / band_rows)
 }
 
-// Counting sort of the visible points into bands: band b owns
-// band_points[band_start[b]..band_start[b + 1]].
-fn bin(mut f: Frame, pts: Points, band_rows: u64, band_count: u64) {
+// Settles each radius and counting-sorts the visible glow points into bands: band b owns
+// band_points[band_start[b]..band_start[b + 1]]. Discs are not binned: the depth test makes
+// their order irrelevant, and a large one spans more bands than a band list has room for.
+fn bin(mut f: Frame, pts: Points, crowd: Crowd, band_rows: u64, band_count: u64) {
     let starts = f.band_start.view_of_mut()
     starts.fill(0u64)
     for i in 0..f.projected {
         if f.depth[i] < 0.0 { continue }
-        let (first, last) = band_span(f, i, pts.size[i], band_rows)
+        let base = settled(pts.look, crowd, f.radius[i].to_i32())
+        let radius = base + class_boost(pts.size[i])
+        // A kernel smaller than the one `project` culled with may no longer reach into the image.
+        if !on_screen(f, f.screen_x[i], f.screen_y[i], radius) {
+            f.depth[i] = -1.0
+            continue
+        }
+        f.radius[i] = radius.to_u8()
+        if is_disc(pts.look, base) { continue }
+        let (first, last) = band_span(f, i, band_rows)
         for band in first..=last { f.band_start[band] = f.band_start[band] + 1 }
     }
     let total = 0u64
@@ -98,8 +247,8 @@ fn bin(mut f: Frame, pts: Points, band_rows: u64, band_count: u64) {
     let i = f.projected
     while i > 0 {
         i = i - 1
-        if f.depth[i] < 0.0 { continue }
-        let (first, last) = band_span(f, i, pts.size[i], band_rows)
+        if f.depth[i] < 0.0 || is_disc(pts.look, f.radius[i].to_i32() - class_boost(pts.size[i])) { continue }
+        let (first, last) = band_span(f, i, band_rows)
         for band in first..=last {
             f.band_start[band] = f.band_start[band] - 1
             f.band_points[f.band_start[band]] = i.to_u32()
@@ -116,6 +265,9 @@ fn splat_band(
     ids: [u32],
     screen_x: [i32],
     screen_y: [i32],
+    radii: [u8],
+    fades: [u16],
+    dim: u16,
     pts: Points,
     kernels: [u16],
 ) {
@@ -124,11 +276,11 @@ fn splat_band(
         let i = id.to_u64()
         let x = screen_x[i]
         let y = screen_y[i]
-        let radius = kernel_radius(pts.size[i])
+        let radius = radii[i].to_i32()
         let side = (2 * radius + 1).to_u64()
         let variant = ((y & 3) * 4 + (x & 3)).to_u64()
         let stride = kernel_stride(side)
-        let kernel = kernel_offset(pts.size[i]) + variant * side * stride
+        let kernel = kernel_offset(radius) + variant * side * stride
         let left = (x >> 2) - radius
         let top = (y >> 2) - radius
         let first_tap_y = std.num.max(first_row.to_i32() - top, 0i32)
@@ -138,9 +290,11 @@ fn splat_band(
         let row = (top + first_tap_y).to_u64() - first_row
         let from = (kernel + first_tap_y.to_u64() * stride) * 4
         let color = pts.color[i]
-        let r = color.r.to_u16()
-        let g = color.g.to_u16()
-        let b = color.b.to_u16()
+        // Both at most 256, so the product needs u32.
+        let scale = if pts.size[i] == 0u8 { ((dim.to_u32() * fades[i].to_u32()) >> 8u32).to_u16() } else { 256u16 }
+        let r = (color.r.to_u16() * scale) >> 8u16
+        let g = (color.g.to_u16() * scale) >> 8u16
+        let b = (color.b.to_u16() * scale) >> 8u16
         // A whole padded row fits for all but points at the left and right edges.
         if left < 0 || left.to_u64() + stride > width {
             add_clipped(mut rows, width, row, left, height, kernels, from, side, r, g, b)
@@ -153,6 +307,7 @@ fn splat_band(
             (3u64, 3u64) => add_rect(mut rows, at, width, kernels, from, 4u64, 3u64, lit),
             (5u64, 5u64) => add_rect(mut rows, at, width, kernels, from, 8u64, 5u64, lit),
             (7u64, 7u64) => add_rect(mut rows, at, width, kernels, from, 8u64, 7u64, lit),
+            (9u64, 9u64) => add_rect(mut rows, at, width, kernels, from, 12u64, 9u64, lit),
             _ => add_rect(mut rows, at, width, kernels, from, stride, height, lit),
         }
     }
@@ -228,24 +383,27 @@ fn scale_255(value: u16, weight: u16) -> u16 {
 // Kernel rows are padded with zero weights to whole 16-lane vectors.
 fn kernel_stride(side: u64) -> u64 { (side + 3) / 4 * 4 }
 
-fn kernel_radius(size: u8) -> i32 { std.num.min(size, 2u8).to_i32() + 1 }
-
-// Where a size class starts in the table: 16 variants of 3x4, 5x8 and 7x8 taps.
-fn kernel_offset(size: u8) -> u64 {
-    match std.num.min(size, 2u8) {
-        0u8 => 0u64,
-        1u8 => 192u64,
-        _ => 832u64,
+// Where a radius starts in the table: per radius, 16 variants of side x stride taps.
+fn kernel_offset(radius: i32) -> u64 {
+    match radius {
+        1 => 0u64,
+        2 => 192u64,
+        3 => 832u64,
+        4 => 1728u64,
+        5 => 3456u64,
+        6 => 5568u64,
+        7 => 8896u64,
+        _ => 12736u64,
     }
 }
 
-// Gaussian weights 0..255 with sigma = radius / 2, one variant per quarter-pixel offset
+// Gaussian weights 0..255 for radius 1 to 8, one variant per quarter-pixel offset
 // (oy * 4 + ox), each row-major.
 fn kernel_table() -> Vec<u16> {
     // Each weight four times over, one per accumulator lane, so a row loads as vectors.
-    let table: Vec<u16> = Vec.with_capacity(1728u64 * 4)
-    for radius in 1..=3i32 {
-        let sigma = radius.to_f32() * 0.5
+    let table: Vec<u16> = Vec.with_capacity(18176u64 * 4)
+    for radius in 1..=8i32 {
+        let sigma = radius.to_f32() * 0.5 + 0.4
         let side = 2 * radius + 1
         let stride = kernel_stride(side.to_u64()).to_i32()
         for variant in 0..16i32 {

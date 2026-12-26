@@ -3,9 +3,12 @@ namespace nx.app
 pub enum Command {
     OpenPack { url: str }, Resize { w: u32, h: u32 },
     SetCamera { cam: nx.render.Camera }, Orbit { dyaw: f32, dpitch: f32 }, Zoom { factor: f32 },
+    /// In view heights; see `Camera.pan`.
+    Pan { dx: f32, dy: f32 },
     FlyToLayer { layer: u32 }, FlyToNeuron { id: u32 }, Home,
     Hover { id: Option<u32> }, Select { id: Option<u32> }, PointerAt { x: f32, y: f32 },
     SetLens { lens: u32 }, SetMode { mode: Mode },
+    SetLook { look: LookSettings }, ResetLook,
     Search { query: str }, ClearSearch,
     ConnectRecorded { url: str }, RunRecordedRead
 }
@@ -34,6 +37,10 @@ pub fn apply(mut s: State, move c: Command) -> Outcome {
             if !std.f32.is_finite(factor) || factor <= 0.0 { return rejected("zoom factor must be above zero") }
             s.move_camera(s.cam.zoom(factor))
         }
+        .Pan { dx, dy } => {
+            if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) { return rejected("pan must be finite") }
+            s.move_camera(s.cam.pan(dx, dy))
+        }
         .FlyToLayer { layer } => s.fly_to_layer(layer),
         .FlyToNeuron { id } => s.fly_to_neuron(id),
         .Home => s.fly_home(),
@@ -42,6 +49,8 @@ pub fn apply(mut s: State, move c: Command) -> Outcome {
         .PointerAt { x, y } => s.point_at(x, y),
         .SetLens { lens } => s.set_lens(lens),
         .SetMode { mode } => s.set_mode(mode),
+        .SetLook { look } => s.set_look(look),
+        .ResetLook => s.set_look(LookSettings {}),
         .Search { query } => s.search(query),
         .ClearSearch => s.clear_search(),
         .ConnectRecorded { url } => {
@@ -122,8 +131,8 @@ fn State.fly_to_neuron(mut s: State, id: u32) -> Outcome {
 }
 
 fn State.fly_home(mut s: State) -> Outcome {
-    let .Some(m) = s.manifest else { return no_pack() }
-    s.fly(home_camera(m.descriptor.layers))
+    if s.manifest.is_none() { return no_pack() }
+    s.fly(s.framing())
 }
 
 fn State.set_hover(mut s: State, id: Option<u32>) -> Outcome {

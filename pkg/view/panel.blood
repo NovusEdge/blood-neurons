@@ -100,17 +100,20 @@ priv fn draw_results(s: nx.app.State, mut v: ui.View<ViewMsg>) {
     if s.query.is_empty() { return }
     let .Some(m) = s.manifest else { return }
     let panel = surface_style(mut v)
-    v.scroll("results", ui.Box { w: .Fixed { pt: RESULTS_W }, max_h: 320.0, gap: 2.0, style: panel }, |mut v| {
-        if s.search_wait {
-            v.label("searching")
-        } else if s.hits.is_empty() {
-            v.label("no matches")
-        }
-        for i in 0..std.num.min(s.hits.len(), RESULT_ROWS) {
-            let id = s.hits[i]
-            let row = "${m.descriptor.label(id)}  ${tier_name(s.hit_tiers[i])}  ${shown_token(s, s.search_tokens[i])}"
-            v.button("hit${i}", row, .PickNeuron { id })
-        }
-        v.button("clear", "Clear", .Cmd { c: nx.app.Command.ClearSearch })
+    // Clear of the tool rail.
+    v.col("results_at", ui.Box { w: .Hug, pad: left_inset(RAIL_SPACE) }, |mut v| {
+        v.scroll("results", ui.Box { w: .Fixed { pt: RESULTS_W }, max_h: 320.0, gap: 2.0, style: panel }, |mut v| {
+            if s.search_wait {
+                v.label("searching")
+            } else if s.hits.is_empty() {
+                v.label("no matches")
+            }
+            for i in 0..std.num.min(s.hits.len(), RESULT_ROWS) {
+                let id = s.hits[i]
+                let row = "${m.descriptor.label(id)}  ${tier_name(s.hit_tiers[i])}  ${shown_token(s, s.search_tokens[i])}"
+                v.button("hit${i}", row, .PickNeuron { id })
+            }
+            v.button("clear", "Clear", .Cmd { c: nx.app.Command.ClearSearch })
+        })
     })
 }
