@@ -92,6 +92,10 @@ C. Live (BYO GPU): native app or CLI starts a box, or connect by URL + token -> 
 
 Alongside: config file research and design; owner's web-scope decision (before milestone 3's web side); the video.
 
+## Plan M0-M1 owner answers (2026-12-26)
+
+Execution: subagent-driven waves (Sonnet code, one Opus review per milestone). Owner will run the two laptop commands (T7, D1) on sandbox-built binaries. Publish: Hugging Face dataset under the owner's account, CDN for packs later; sandbox serves the pack meanwhile. ui.web hooks: patch locally, draft an upstream issue for owner approval before posting. No Blood HTTP client: write our own in Blood. Licence: MIT. WebGPU renderer only if the measured CPU frame budget forces it.
+
 ## Open
 
 - Web scope: viewer + connect-by-URL, or browser box launching via a hosted relay.
