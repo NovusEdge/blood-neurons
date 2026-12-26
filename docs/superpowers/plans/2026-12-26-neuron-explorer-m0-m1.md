@@ -1555,7 +1555,7 @@ fn fixture(rel: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
 
 - [ ] **Step 1: Generate the canonical JSON vectors**
 
-`make_cjson_vectors.py` writes `specs/fixtures/cjson/vectors.json`: a list of `{"input": str, "canonical": str, "sha256": str}` built with `nx_tools.descriptor.canonical_json` from these inputs: `{"b":1,"a":2}`, `{"a":[3,{"z":null,"y":true}]}`, `{"s":"\u001f\"\\/"}`, `{"é":"ü","e":"x"}`, `{"n":-12}`, `[]`, and `{"k":"line\nbreak\ttab"}`. Plus `{"bad": ["1.5", "1e3"]}` listing inputs that must be refused. Run it in the sandbox and copy the file back.
+`make_cjson_vectors.py` writes `specs/fixtures/cjson/vectors.json`: a list of `{"input": str, "canonical": str, "sha256": str}` built with `nx_tools.descriptor.canonical_json` from these inputs: `{"b":1,"a":2}`, `{"a":[3,{"z":null,"y":true}]}`, `{"s":"\u001f\"\\/"}`, `{"é":"ü","e":"x"}`, `{"n":-12}`, `[]`, and `{"k":"line\nbreak\ttab"}`. Plus `{"bad": ["1.5", "1e3", "-12"]}` listing inputs that must be refused (canonical JSON holds integers 0 to 2^53-1 only, so `{"n":-12}` above is `{"n":12}`). Run it in the sandbox and copy the file back. `specs/fixtures/descriptor/canonical_cases.json` is frozen and already covers key order above U+FFFF, the escape rules and every control character.
 
 - [ ] **Step 2: Write the failing tests**
 
@@ -1610,6 +1610,17 @@ test "canonical JSON matches the Python reference" {
     }
 }
 
+test "canonical JSON matches the frozen descriptor cases" {
+    provide { std.sys.Host } {
+        let cases = std.json.Value.parse_bytes(fixture("descriptor/canonical_cases.json")?)?
+        for i in 0..cases.len() {
+            let c = cases.at_view(i) ?? fail_msg("case")
+            let got = canonical_json(c.get_view("input")?.clone())?
+            assert hex_lower(got) == c.get_view("canonical_hex")?.as_str()?
+        }
+    }
+}
+
 test "floats are refused" {
     let r = try canonical_json(std.json.Value.parse("{\"x\":1.5}")?)
     assert r.is_err()
@@ -1660,7 +1671,7 @@ pub fn put_f32(mut out: std.bytes.Bytes, v: f32) { out.push_u32_le(std.f32.to_bi
 
 `pkg/formats/hex.blood` and `sha.blood`: `hex_lower` maps each byte to two characters from `"0123456789abcdef"`; `sha256_hex(b) = hex_lower(std.crypto.sha256(b))`.
 
-`pkg/formats/cjson.blood`: a recursive writer over `std.json.Value` (`Null`, `Bool { value }`, `Number { value }`, `Str { value }`, `List { items }`, `Object { keys, values }`, as defined in `std/json/dom.blood`): numbers must match `-?(0|[1-9][0-9]*)` on their exact text (get the text with `std.text.show(...)` of the number value, which prints compact JSON); objects sort member indices by key bytes and refuse duplicate keys; strings escape `"` and `\` with a backslash, `\b \f \n \r \t` with their short forms, other bytes below 0x20 as `\u00xx` (lowercase hex), and copy everything else as UTF-8. Depth is bounded by `std.json.MAX_DEPTH`.
+`pkg/formats/cjson.blood`: a recursive writer over `std.json.Value` (`Null`, `Bool { value }`, `Number { value }`, `Str { value }`, `List { items }`, `Object { keys, values }`, as defined in `std/json/dom.blood`): numbers must match `0|[1-9][0-9]*` on their exact text, at most 2^53-1 (`-0` is read as 0) (get the text with `std.text.show(...)` of the number value, which prints compact JSON); objects sort member indices by key bytes and refuse duplicate keys; strings escape `"` and `\` with a backslash, `\b \f \n \r \t` with their short forms, other bytes below 0x20 as `\u00xx` (lowercase hex), and copy everything else as UTF-8. Depth is bounded by `std.json.MAX_DEPTH`.
 
 Run: `scripts/sandbox/run.sh 'blood test pkg/formats'`
 Expected: PASS.
@@ -1814,7 +1825,7 @@ Expected: FAIL, undefined.
 
 - [ ] **Step 2: Implement**
 
-`descriptor.blood`: navigate the `std.json.Value` with `get_view`, `at_view`, `as_str`, `as_u64`; every missing or mistyped member fails with its dotted path; apply the same checks as `nx_tools.descriptor.validate` (schema string, 40-hex revision, 64-hex tokenizer hash, one layer spec per layer, contiguous ranges, sum equals `neuron_count`, count below 2^32, known sites). `descriptor_hash` removes `meta.hash` (rebuild the `Object` without that key) and hashes `canonical_json`. `compare` follows the Python reference exactly, including field order (`identity`; then `topology`, `addressing`; marked fields sorted).
+`descriptor.blood`: navigate the `std.json.Value` with `get_view`, `at_view`, `as_str`, `as_u64`; every missing or mistyped member fails with its dotted path; apply the same checks as `nx_tools.descriptor.validate` (schema string, 40-hex revision, 64-hex tokenizer hash, one layer spec per layer, contiguous ranges, sum equals `neuron_count`, count below 2^32, known sites, and `meta.hash` optional but 64 lowercase hex when present; it is not compared here). `descriptor_hash` removes `meta.hash` (rebuild the `Object` without that key) and hashes `canonical_json`. `compare` follows the Python reference exactly, including field order (`identity`; then `topology`, `addressing`; marked fields sorted).
 
 `safetensors.blood`: `n = read_u64(b, 0)`; refuse `n > 100 * 1024 * 1024` or `8 + n > b.len()`; parse the header JSON with `std.json.Value.parse_bytes(b[8..8+n])`; each member except `__metadata__` needs `dtype` in the known set, `shape` (u64 list), `data_offsets` `[start, end]` with `start <= end`, `end <= b.len() - data_start`, `end - start == product(shape) * size(dtype)`; sort by `start` and refuse overlaps. F16 to f32: decode sign, exponent and mantissa by hand (subnormals and infinities included); BF16 to f32: `from_bits(u16 << 16)`.
 
@@ -1884,13 +1895,13 @@ git commit -s -m "feat(formats): model descriptor parse, hash, compare; safetens
   pub fn PackWriter.finish(move w: PackWriter, base: ManifestBase) -> PackFiles fails { PackError }
 
   pub struct Overview { r_supported: Vec<u32>, r_bright: Vec<u8>, lod_range: Vec<u32>, lod_x: Vec<u16>, lod_y: Vec<u16>, lod_n: Vec<u32>, lod_b: Vec<u8>, top_id: Vec<u32>, top_b: Vec<u8> }
-  pub struct MapLayer { range: u32, id_base: u32, n: u32, x: Vec<u16>, y: Vec<u16>, flags: Vec<u8>, bright: Vec<u8>, tok: Vec<u32>, lnk: Vec<u32>, lnk_w: Vec<i8>, lnk_scale: f32 }
+  pub struct MapLayer { block: u32, id_base: u32, n: u32, x: Vec<u16>, y: Vec<u16>, flags: Vec<u8>, bright: Vec<u8>, tok: Vec<u32>, lnk: Vec<u32>, lnk_w: Vec<i8>, lnk_scale: f32 }
   pub struct DetailBlock { first: u32, count: u32, lens_nid: Vec<u32>, lens_id: Vec<u8>, lens_pole: Vec<u8>, lens_tok: Vec<u32>, lens_score: Vec<f32>,
                            link_src: Vec<u32>, link_dst: Vec<u32>, link_w: Vec<f32>, stat_nid: Vec<u32>, stat_pole: Vec<u8>, stat_id: Vec<u16>, stat_v: Vec<f32> }
   pub struct VocabBlock { first: u32, global: Vec<u32>, txt_off: Vec<u32>, txt: Vec<u8> }
   pub struct TokenIndexBlock { first: u32, post_off: Vec<u32>, post_nid: Vec<u32>, post_lens: Vec<u8>, post_pole: Vec<u8> }
   pub fn Overview.from_chunk(c: Chunk, m: Manifest) -> Overview fails { PackError }        // and to_columns(o) -> Vec<Column>
-  pub fn MapLayer.from_chunk(c: Chunk, m: Manifest, range: u32) -> MapLayer fails { PackError }
+  pub fn MapLayer.from_chunk(c: Chunk, m: Manifest, block: u32) -> MapLayer fails { PackError }   // block: one (layer, group), counted in id order
   pub fn DetailBlock.from_chunk(c: Chunk, m: Manifest) -> DetailBlock fails { PackError }
   pub fn VocabBlock.from_chunk(c: Chunk) -> VocabBlock fails { PackError }                  // validates UTF-8 of every entry
   pub fn TokenIndexBlock.from_chunk(c: Chunk, m: Manifest) -> TokenIndexBlock fails { PackError }
@@ -2179,7 +2190,7 @@ Expected: FAIL.
 
 `messages.blood` encodes requests with `msgpack.Writer` (`write_map_len`, `write_str`, `write_uint64`, `write_bool`, `write_nil`; keys written in sorted order so requests are byte-stable) and decodes responses with `msgpack.decode_value` then `Value.get_view`. Tensors: check `dtype`, `shape` and `len(data)`, then read little-endian values with `nx.formats.read_u32` / `read_f32`. The descriptor inside `hello` arrives as a msgpack map; convert it to `std.json.Value` (a small recursive converter: maps to `Object`, arrays to `List`, strings, integers, booleans, nil) and call `parse_descriptor`, so one parser serves files and the wire. Read `pkg/msgpack/value.blood` at v0.0.23 for the `Value` variant names before writing the converter.
 
-`recording.blood` parses `NXR1` records (direction byte, u32 length, bytes) with bounds checks. `recorded.blood` keeps each recorded request with a `used` flag and its responses; `request` decodes the live request, removes `id`, and finds the first unused recorded request that is equal under the rule in T3 (maps as unordered key sets, other values exactly), marks it used, and re-encodes each response with the live `id` (decode to `Value`, replace `id`, `msgpack.encode_value`).
+`recording.blood` parses `NXR1` records (direction byte, u32 length, bytes) with bounds checks. `recorded.blood` keeps each recorded request with a `used` flag and its responses; `request` decodes the live request, removes `id`, and finds the first unused recorded request that is equal under the rule in T3 (maps as unordered key sets, other values exactly), marks it used (a recorded request's responses are the direction 1 records after it that carry its `id`, not simply the records that follow it), and re-encodes each response with the live `id` (decode to `Value`, replace `id`, `msgpack.encode_value`).
 
 Run: `scripts/sandbox/run.sh 'blood test pkg/engine'`
 Expected: PASS.
@@ -2304,14 +2315,12 @@ git commit -s -m "feat(web): bridge storage primitives and strict range handling
 - Consumes: A2 (`parse_descriptor`, `parse_safetensors`), A3 (`PackWriter`, chunk kinds and `to_columns`), T4 dataset spec, T5 pack spec, `pkg/arrow` (`FileReader.new(src)`, `num_batches`, `read_batch(mut r, src, i) -> RecordBatch`, `RecordBatch.column_by_name(name) -> Option<view Array>`, `Array.Primitive(p)` with `p.u32_at(i)`, `p.f32_at(i)`, `p.u8_at(i)`, `p.i8_at(i)`, `Array.Binary(b)` with `b.get_str(i)`, `Array.Dictionary(..)` for `stat`: read `DictionaryArray` in `pkg/arrow/array.blood` at v0.0.23 for its accessors).
 - Produces: `nx-packer <dataset-dir> <pack-dir> [--codec zstd|none] [--seg-limit BYTES]`, exit 0 with a per-tier size table on stdout, exit 1 with one line per validation failure. Library entry for tests: `pub fn pack_dataset(src: str, out: str, zstd: bool, seg_limit: u64) -> PackReport fails { PackerError } needs { std.sys.Fs }`, `pub struct PackReport { tiers: Vec<(str, u64)>, chunks: u64, segments: u64, local_vocab: u32 }`.
 
-Build rules (normative, from T5):
-- Default lens: the lens named `steer`, else lens 0. `tok` holds its top `map_tokens_per_pole` tokens per pole by rank.
-- Brightness: `steer_kl_max = max(steer_kl pole 0, steer_kl pole 1)`; `p99` over all neurons; `bright = round(255 * min(1, steer_kl_max / p99))`; 0 when `steer_kl` is absent.
-- Flags: bit 0 if stat `supported_BH` of pole 0 is 1, bit 1 for pole 1, bit 2 if the neuron has any catalog stat row.
-- Map links: per neuron, `lnk` direction 0 holds the top `map_links_per_direction` links with a later target layer by absolute weight, direction 1 those with an earlier target layer; `lnk_scale` is the largest absolute weight in the chunk.
+Build rules (normative): follow "Derivation from `nx.dataset/1`" and the column rules in `specs/pack-format.md`. Specific to this packer:
 - Detail blocks: contiguous neuron ids; close a block when its estimated raw size reaches 196,608 bytes (14 bytes per lens row, 12 per link row, 11 per stat row, plus headers) or at the last neuron; every neuron in exactly one block.
 - Vocab blocks of 8,192 local tokens; token-index blocks of 4,096 local tokens.
-- `sources` and `notices` copy the dataset manifest's sources and the licence notices (catalog Apache-2.0 NOTICE text summary, upstream MIT copyright line).
+- `notices` holds the licence notices (catalog Apache-2.0 NOTICE text summary, upstream MIT copyright line).
+- The Arrow reader refuses a compressed body or a dictionary delta: the Python dataset validator does not detect either.
+- A map chunk covers one block, so map links need the link shards of every layer within `link_window` of it, not only the block's own shard.
 - Determinism: the same dataset gives byte-identical packs.
 
 - [ ] **Step 1: Write the failing tests**
@@ -2367,7 +2376,7 @@ Expected: FAIL.
 
 - [ ] **Step 2: Implement**
 
-`dataset.blood` reads `descriptor.json` (parse and check the hash), `manifest.json`, and per range: `neurons`, `layout` (safetensors `xy`), `lens`, `links`, `stats` shards, checking each shard's SHA-256 against the manifest before parsing. `check.blood` applies the dataset rules the packer relies on (sort orders, id ranges, token ids below `vocab_size`, poles, link window) and collects `PackerError.Input { file, why }`. `vocab.blood` collects every token id from every lens shard in a first pass (a sorted, deduplicated `Vec<u32>`), then maps global to local ids by binary search, and reads texts from `vocab.arrow`. `tiers.blood` builds each chunk with the A3 `to_columns` functions and adds it to the `PackWriter` in the T5 order. `main.blood` parses arguments, runs `pack_dataset` inside `provide { std.sys.Host }`, writes the segments and manifest, prints the size table. Memory: process one range at a time for map and detail; keep only the vocabulary, postings and brightness arrays model-wide.
+`dataset.blood` reads `descriptor.json` (parse and check the hash), `manifest.json`, and per block (one (layer, group)): `neurons`, `layout` (safetensors `xy`), `lens`, `links`, `stats` shards, checking each shard's SHA-256 against the manifest before parsing. `check.blood` applies the dataset rules the packer relies on (sort orders, id ranges, token ids below `vocab_size`, poles, link window) and collects `PackerError.Input { file, why }`. `vocab.blood` collects every token id from every lens shard in a first pass (a sorted, deduplicated `Vec<u32>`), then maps global to local ids by binary search, and reads texts from `vocab.arrow`. `tiers.blood` builds each chunk with the A3 `to_columns` functions and adds it to the `PackWriter` in the T5 order. `main.blood` parses arguments, runs `pack_dataset` inside `provide { std.sys.Host }`, writes the segments and manifest, prints the size table. Memory: process one block at a time for map and detail, with the link shards inside its window; keep only the vocabulary, postings and brightness arrays model-wide.
 
 Add the Python validator to the gate: in `scripts/check.sh`, after `blood test`, build the tiny pack with the packer (`blood run nx.packer.main -- specs/fixtures/dataset/tiny out/tiny-pack`) and run `uv run python -m nx_tools.validate_pack ../../out/tiny-pack` from `tools/py`.
 
@@ -2441,7 +2450,7 @@ git commit -s -m "feat(packer): canonical dataset to three-tier pack, validated 
   pub struct State {
       target: Target, pack_url: str, phase: Phase,
       manifest: Option<nx.pack.Manifest>, overview: Option<nx.pack.Overview>,
-      maps: Vec<Option<nx.pack.MapLayer>>, map_slots: Vec<Slot>,          // one per descriptor range
+      maps: Vec<Option<nx.pack.MapLayer>>, map_slots: Vec<Slot>,          // one per block: one (layer, group), see specs/pack-format.md
       details: Map<u32, nx.pack.DetailBlock>, detail_slots: Map<u32, Slot>,  // key: block first id
       vocab: Map<u32, nx.pack.VocabBlock>, index: Map<u32, nx.pack.TokenIndexBlock>,
       cam: nx.render.Camera, cam_goal: Option<nx.render.Camera>, view_w: u32, view_h: u32,
@@ -2494,7 +2503,7 @@ git commit -s -m "feat(packer): canonical dataset to three-tier pack, validated 
 Behaviour (normative):
 - **Every action is a `Command`.** `apply` validates first and returns `Rejected` with a reason the UI can show (`"no pack open"`, `"neuron 300000 is outside this model (294912 neurons)"`, `"engine model differs from the pack: topology"`), and changes nothing on rejection. Any visible change increments `rev`.
 - **Loading.** `OpenPack` resets the state and queues `Read` of `<url>/manifest.json` (whole). On the reply: `parse_manifest`; `TooNew` sets `Error { message: "this pack needs a newer app (min_reader N)" }`, any other manifest failure sets `Error { message: "pack manifest is damaged: <why>" }`; otherwise `phase = Overview`, `cam = home_camera`, queue the overview chunk. Chunk fetch: on web, first `CacheGet { key: sha256 }`; on `NotFound`, `Read { url: <url>/<segment path>, offset, length }`. Every chunk goes through `nx.pack.open_chunk`; a failure retries the fetch once (`CHUNK_RETRIES`, skipping the cache), then marks the slot `Failed`, appends to `log`, and keeps the rest of the map. On web a verified chunk is stored with `CachePut` and admitted to `CacheIndex`; evicted keys get `CacheDelete`. At start on web, `CacheList` loads the index.
-- **Map tier scheduling.** After each camera change and each `Pump`, compute ranges by distance from the camera target to `sheet_center(layer)`; keep at most `MAP_CONCURRENCY` map chunks loading; request the nearest `Absent` ones. All 32 layers of Qwen3.5-4B end up loaded once the camera has visited them, and the overview's LOD cells stand in until then.
+- **Map tier scheduling.** After each camera change and each `Pump`, order blocks by distance from the camera target to `sheet_center(layer)`; keep at most `MAP_CONCURRENCY` map chunks loading; request the nearest `Absent` ones. All 32 layers of Qwen3.5-4B end up loaded once the camera has visited them, and the overview's LOD cells stand in until then.
 - **Detail.** `Select { id }` requests the detail block for `id` (`Manifest.detail_key_for`) if absent, and the vocab blocks for that neuron's tokens.
 - **Pump.** `update(.Pump)` applies every reply in `inbox` to its pending request (by `id`); `Effects.pump_in_ms = Some(PUMP_MS)` while any request is pending.
 - **Camera motion.** `FlyToLayer`, `FlyToNeuron`, `Home` set `cam_goal`; `update(.Tick)` moves `cam` 20% of the way to the goal per tick and clears the goal when every field is within 1e-3; `tick_in_ms` is set while a goal exists. `SetCamera` (used by replay) sets `cam` directly and clears the goal.
@@ -2818,7 +2827,7 @@ git commit -s -m "data: Qwen3.5-4B canonical dataset built and validated (run lo
   ```
 
 Scene rules:
-- One point per neuron of every `Ready` map layer at `world(layer, x / xy_scale, y / xy_scale)`; for ranges without a loaded map layer, one point per overview LOD cell at its centre, size class 2, brightness `lod_b`.
+- One point per neuron of every `Ready` map layer at `world(layer, x / xy_scale, y / xy_scale)`; for blocks without a loaded map layer, one point per overview LOD cell at its centre, size class 2, brightness `lod_b`.
 - Colour: `Plain` mode maps `bright` through a 256-entry ramp (deep blue to warm white, fixed in `style.blood`); `Supported` mode draws neurons with flag bit 0 or 1 in the ramp and others at a quarter of their brightness. Neurons in `highlight` (recorded engine read) draw in amber at size class 2, scaled by value. Hovered and selected neurons draw white, size class 2. Search hits draw in green, size class 1.
 - Points over `budget` are thinned by a fixed per-neuron hash (`id * 2654435761 mod 2^32` below `budget / total * 2^32`, in an `@overflow(wrap)` function) so the same neurons stay visible frame to frame; selected, hovered, hit and highlighted neurons are always kept.
 - Lines: the selected neuron's links, from the detail block when loaded (all rows), else from the map tier `lnk`; colour by sign (positive teal, negative rose), intensity by absolute weight.
@@ -2913,6 +2922,8 @@ test "hover picks the neuron under the pointer" {
 ```
 `registry_tests.blood`: `specs/fixtures/registry/one.json` (`{"format": "nx.registry", "version": 1, "models": [{"name": "Qwen3.5-4B", "variant": "bf16", "descriptor_hash": "<64 hex>", "neurons": 294912, "pack": "qwen3.5-4b/bf16/"}]}`) parses to one entry; an unknown `format`, a `version` above 1 and a missing member each fail.
 
+These tests link `ui`'s C sources, which Blood 0.0.23 compiles only with `scripts/native-cc.sh`. `scripts/check.sh` runs `BLOOD_CC=/usr/local/bin/nx-cc blood test` (the sandbox image installs that wrapper and the wgpu-native headers), so no extra gate line is needed; run single packages the same way.
+
 `view_tests.blood` (headless, no window):
 ```blood
 namespace nx.view
@@ -2939,12 +2950,12 @@ test "draw does not trap in any phase" {
 ```
 `ui.View.headless_tree` stands for whatever `pkg/ui` at v0.0.23 offers to build a view tree in a test (look for the helper `pkg/ui`'s own `*_tests.blood` files use, for example in `pkg/ui/view_tests.blood`); use that helper with the same three assertions, and add the same check for the `Error` phase and for a selected neuron whose detail block is missing.
 
-Run: `scripts/sandbox/run.sh 'blood test pkg/app pkg/view'`
+Run: `scripts/sandbox/run.sh 'BLOOD_CC=/usr/local/bin/nx-cc blood test pkg/app pkg/view'`
 Expected: FAIL.
 
 - [ ] **Step 2: Implement** to the rules above. `style.blood` holds the colour ramp and the five accent colours as constants with their RGB values; nothing else in the code names a colour.
 
-Run: `scripts/sandbox/run.sh 'blood test pkg/app pkg/view'`
+Run: `scripts/sandbox/run.sh 'BLOOD_CC=/usr/local/bin/nx-cc blood test pkg/app pkg/view'`
 Expected: PASS.
 
 - [ ] **Step 3: Commit**
@@ -3138,7 +3149,7 @@ test "tiny take renders the same frames twice" {
 ```
 (The pack path in `tiny_orbit.json` is `pack://tiny`; `take_hashes` maps it to the given directory.)
 
-Run: `scripts/sandbox/run.sh 'blood test apps/native'`
+Run: `scripts/sandbox/run.sh 'BLOOD_CC=/usr/local/bin/nx-cc blood test apps/native'`
 Expected: FAIL.
 
 - [ ] **Step 2: Implement** `args.blood`, `platform_native.blood`, `take_render.blood` (`take_hashes(take, root) -> Vec<str>` and the `--take` writer), and `main.blood`. Run the tests to PASS.
@@ -3185,7 +3196,7 @@ The wasm `Model` is `{ app: nx.app.State, ui: nx.view.UiState, scene: nx.app.Sce
 
 `update` on web handles `Pump` without the `Platform` service: the outbox is drained by JS through `nx_take_requests`, and `Pump` only applies the inbox (B2's `update` already does this; `pump` is the native-only path).
 
-`web/main.js` changes from the spike: use A6's `takeRequests` and `deliverReplies` with `new Bridge({ cache: new CacheApiCache('nx-v1') })`; requests are taken every frame in `onFrame` and replies delivered as they resolve; keep one outstanding batch per kind of work at most `MAP_CONCURRENCY` fetches, as queued by the app (JS does not reorder or drop requests). Blit as in T6. Pointer input reaches Blood through the `View.surface` handlers (or the T6 fallback).
+`web/main.js` changes from the spike: use A6's `takeRequests` and `deliverReplies` with `new Bridge({ cache: new CacheApiCache('nx-v1') })`; requests are taken every frame in a microtask queued from `onFrame` (allocating inside `onFrame` detaches the frame views) and replies delivered as they resolve; keep one outstanding batch per kind of work at most `MAP_CONCURRENCY` fetches, as queued by the app (JS does not reorder or drop requests). Blit as in T6. Pointer input reaches Blood through the `View.surface` handlers (or the T6 fallback).
 
 `scripts/web-serve.sh`: caddy serves `out/web` at `/` and `/data/packs` at `/packs/`, with `Range` support (caddy's file server handles it) and `Cache-Control: no-cache` on `registry.json` and `manifest.json`.
 
@@ -3230,10 +3241,10 @@ test "render clamps absurd sizes" {
 6. Read `performance.memory` where available and the wasm `memory.buffer.byteLength` after the flythrough; print both.
 7. Reload once more and check that the second load makes no network request for any chunk it already cached (count `/packs/.../seg/` requests with `page.on('request')`): only `registry.json` and `manifest.json` go to the network.
 
-Run: `scripts/sandbox/run.sh 'blood test apps/web && bun test web/'`
+Run: `scripts/sandbox/run.sh 'BLOOD_CC=/usr/local/bin/nx-cc blood test apps/web && bun test web/'`
 Expected: FAIL (Blood tests).
 
-- [ ] **Step 2: Implement** `app.blood` and the export changes, the `main.js` and serve-script changes. Run: `scripts/sandbox/run.sh 'blood test apps/web && bun test web/'`. Expected: PASS.
+- [ ] **Step 2: Implement** `app.blood` and the export changes, the `main.js` and serve-script changes. Run: `scripts/sandbox/run.sh 'BLOOD_CC=/usr/local/bin/nx-cc blood test apps/web && bun test web/'`. Expected: PASS.
 
 - [ ] **Step 3: End to end in the sandbox**
 
