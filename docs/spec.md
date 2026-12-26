@@ -1,3 +1,5 @@
+> Superseded by `docs/superpowers/specs/2026-12-26-neuron-explorer-design.md`; kept as research input only (its v1 scope and non-goals are void).
+
 # blood-neurons: design spec (v1)
 
 Status: draft for owner review, 2026-12-26. Spec only: nothing here is built or measured yet. Numbers marked *est.* are estimates; numbers without the mark were read from the sources on 2026-12-26.
