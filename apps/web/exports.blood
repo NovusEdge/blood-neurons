@@ -2,9 +2,9 @@
 /// (v0.0.24) plus the `nx_*` bridge and map-frame exports.
 ///
 /// Bridge wire: the app queues fetches in an outbox that JS drains with `nx_take_requests` as records
-/// `[u32 id][u8 kind][u8 0][u16 0][u32 url_len][url][u64 offset][u64 length]`, little-endian, each
-/// padded to 4 bytes. Kind 1 is a range fetch; `length` 0 means the whole file. JS answers each with
-/// `nx_reply`, status 0 ok, 1 not found, 2 failed.
+/// `[u32 id][u8 kind][u8 0][u16 0][u32 url_len][url][u64 offset][u64 length][u32 data_len][data]`,
+/// little-endian, each padded to 4 bytes. Kind 1 is a range fetch; `length` 0 means the whole file.
+/// JS answers each with `nx_reply`, status 0 ok, 1 not found, 2 failed.
 namespace nx.web
 
 struct State {
