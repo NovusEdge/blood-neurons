@@ -1,0 +1,367 @@
+namespace nx.pack
+
+const OVERVIEW: u16 = 1u16
+const MAP_LAYER: u16 = 2u16
+const DETAIL_BLOCK: u16 = 3u16
+const VOCAB_BLOCK: u16 = 4u16
+const TOKEN_INDEX: u16 = 5u16
+const PAD_ID: u32 = 4_294_967_295u32
+const TOP_LIMIT: u64 = 512u64
+
+pub struct Overview {
+    pub r_supported: Vec<u32>,
+    pub r_bright: Vec<u8>,
+    pub lod_range: Vec<u32>,
+    pub lod_x: Vec<u16>,
+    pub lod_y: Vec<u16>,
+    pub lod_n: Vec<u32>,
+    pub lod_b: Vec<u8>,
+    pub top_id: Vec<u32>,
+    pub top_b: Vec<u8>,
+}
+
+pub struct MapLayer {
+    pub block: u32,
+    pub id_base: u32,
+    pub n: u32,
+    pub x: Vec<u16>,
+    pub y: Vec<u16>,
+    pub flags: Vec<u8>,
+    pub bright: Vec<u8>,
+    pub tok: Vec<u32>,
+    pub lnk: Vec<u32>,
+    pub lnk_w: Vec<i8>,
+    pub lnk_scale: f32,
+}
+
+pub struct DetailBlock {
+    pub first: u32,
+    pub count: u32,
+    pub lens_nid: Vec<u32>,
+    pub lens_id: Vec<u8>,
+    pub lens_pole: Vec<u8>,
+    pub lens_tok: Vec<u32>,
+    pub lens_score: Vec<f32>,
+    pub link_nid: Vec<u32>,
+    pub link_dir: Vec<u8>,
+    pub link_other: Vec<u32>,
+    pub link_w: Vec<f32>,
+    pub link_kind: Vec<u8>,
+    pub stat_nid: Vec<u32>,
+    pub stat_pole: Vec<u8>,
+    pub stat_id: Vec<u16>,
+    pub stat_v: Vec<f32>,
+}
+
+pub struct VocabBlock { pub first: u32, pub global: Vec<u32>, pub txt_off: Vec<u32>, pub txt: Vec<u8> }
+
+pub struct TokenIndexBlock {
+    pub first: u32,
+    pub post_off: Vec<u32>,
+    pub post_nid: Vec<u32>,
+    pub post_lens: Vec<u8>,
+    pub post_pole: Vec<u8>,
+}
+
+/// The neurons of one (layer, group), which are one map chunk.
+struct Block { layer: u32, group: u32, id_base: u32, count: u32 }
+
+fn blocks_of(d: nx.formats.Descriptor) -> Vec<Block> {
+    let out: Vec<Block> = Vec.new()
+    for i in 0..d.ranges.len() {
+        let n = out.len()
+        if n > 0u64 && out[n - 1u64].layer == d.ranges[i].layer && out[n - 1u64].group == d.ranges[i].group {
+            out[n - 1u64].count += d.ranges[i].count
+        } else {
+            out.push(Block {
+                layer: d.ranges[i].layer,
+                group: d.ranges[i].group,
+                id_base: d.ranges[i].id_base,
+                count: d.ranges[i].count,
+            })
+        }
+    }
+    out
+}
+
+fn require_kind(c: Chunk, want: u16) fails { PackError } {
+    if c.kind != want { fail PackError.Kind { key: "kind code ${c.kind}" } }
+}
+
+fn bad_column(name: str, why: str) -> PackError { PackError.Column { name: name.clone(), why: why.clone() } }
+
+/// The element count of column `name`, which must exist with dtype `dtype`.
+fn column_len(c: Chunk, name: str, dtype: DType) -> u64 fails { PackError } {
+    for i in 0..c.cols.len() {
+        if c.cols[i].name == name {
+            if c.cols[i].dtype != dtype { fail bad_column(name, "wrong dtype") }
+            return c.cols[i].count
+        }
+    }
+    fail bad_column(name, "missing")
+}
+
+fn require(c: Chunk, name: str, dtype: DType, len: u64) fails { PackError } {
+    let got = column_len(c, name, dtype)?
+    if got != len { fail bad_column(name, "length $got, expected $len") }
+}
+
+fn require_below(name: str, xs: [u32], limit: u32) fails { PackError } {
+    for x in xs {
+        if x >= limit { fail bad_column(name, "value $x out of range") }
+    }
+}
+
+fn require_below_or_pad(name: str, xs: [u32], limit: u32) fails { PackError } {
+    for x in xs {
+        if x != PAD_ID && x >= limit { fail bad_column(name, "value $x out of range") }
+    }
+}
+
+/// An offset column must start at 0, never decrease and end at `total`.
+fn require_offsets(name: str, offsets: [u32], total: u64) fails { PackError } {
+    if offsets[0u64] != 0u32 || offsets[offsets.len() - 1u64].to_u64() != total {
+        fail bad_column(name, "offsets do not span the data")
+    }
+    for i in 1..offsets.len() {
+        if offsets[i] < offsets[i - 1u64] { fail bad_column(name, "offsets decrease") }
+    }
+}
+
+pub fn Overview.from_chunk(c: Chunk, m: Manifest) -> Overview fails { PackError } {
+    require_kind(c, OVERVIEW)?
+    let block_count = blocks_of(m.descriptor).len()
+    require(c, "r_supported", .U32, block_count)?
+    require(c, "r_bright", .U8, block_count)?
+    let cells = column_len(c, "lod_range", .U32)?
+    require(c, "lod_x", .U16, cells)?
+    require(c, "lod_y", .U16, cells)?
+    require(c, "lod_n", .U32, cells)?
+    require(c, "lod_b", .U8, cells)?
+    let top = std.num.min<u64>(TOP_LIMIT, m.descriptor.neuron_count.to_u64())
+    require(c, "top_id", .U32, top)?
+    require(c, "top_b", .U8, top)?
+    let o = Overview {
+        r_supported: c.u32s("r_supported")?,
+        r_bright: c.u8s("r_bright")?,
+        lod_range: c.u32s("lod_range")?,
+        lod_x: c.u16s("lod_x")?,
+        lod_y: c.u16s("lod_y")?,
+        lod_n: c.u32s("lod_n")?,
+        lod_b: c.u8s("lod_b")?,
+        top_id: c.u32s("top_id")?,
+        top_b: c.u8s("top_b")?,
+    }
+    require_below("lod_range", o.lod_range, block_count.to_u32())?
+    require_below("top_id", o.top_id, m.descriptor.neuron_count)?
+    o
+}
+
+pub fn Overview.to_columns(o: Overview) -> Vec<Column> {
+    let out: Vec<Column> = Vec.new()
+    out.push(Column.u32s("r_supported", o.r_supported))
+    out.push(Column.u8s("r_bright", o.r_bright))
+    out.push(Column.u32s("lod_range", o.lod_range))
+    out.push(Column.u16s("lod_x", o.lod_x))
+    out.push(Column.u16s("lod_y", o.lod_y))
+    out.push(Column.u32s("lod_n", o.lod_n))
+    out.push(Column.u8s("lod_b", o.lod_b))
+    out.push(Column.u32s("top_id", o.top_id))
+    out.push(Column.u8s("top_b", o.top_b))
+    out
+}
+
+pub fn MapLayer.from_chunk(c: Chunk, m: Manifest, block: u32) -> MapLayer fails { PackError } {
+    require_kind(c, MAP_LAYER)?
+    let blocks = blocks_of(m.descriptor)
+    if block.to_u64() >= blocks.len() { fail PackError.Manifest { why: "no block $block in the descriptor" } }
+    let id_base = blocks[block.to_u64()].id_base
+    let count = blocks[block.to_u64()].count
+    let n = count.to_u64()
+    let tokens = n * 2u64 * m.params.map_tokens_per_pole.to_u64()
+    let links = n * 2u64 * m.params.map_links_per_direction.to_u64()
+    require(c, "x", .U16, n)?
+    require(c, "y", .U16, n)?
+    require(c, "flags", .U8, n)?
+    require(c, "bright", .U8, n)?
+    require(c, "tok", .U32, tokens)?
+    require(c, "lnk", .U32, links)?
+    require(c, "lnk_w", .I8, links)?
+    require(c, "lnk_scale", .F32, 1u64)?
+    let scale = c.f32s("lnk_scale")?
+    let layer = MapLayer {
+        block,
+        id_base,
+        n: count,
+        x: c.u16s("x")?,
+        y: c.u16s("y")?,
+        flags: c.u8s("flags")?,
+        bright: c.u8s("bright")?,
+        tok: c.u32s("tok")?,
+        lnk: c.u32s("lnk")?,
+        lnk_w: c.i8s("lnk_w")?,
+        lnk_scale: scale[0u64],
+    }
+    require_below_or_pad("tok", layer.tok, m.vocab_local_count)?
+    require_below_or_pad("lnk", layer.lnk, m.descriptor.neuron_count)?
+    layer
+}
+
+pub fn MapLayer.to_columns(l: MapLayer) -> Vec<Column> {
+    let out: Vec<Column> = Vec.new()
+    out.push(Column.u16s("x", l.x))
+    out.push(Column.u16s("y", l.y))
+    out.push(Column.u8s("flags", l.flags))
+    out.push(Column.u8s("bright", l.bright))
+    out.push(Column.u32s("tok", l.tok))
+    out.push(Column.u32s("lnk", l.lnk))
+    out.push(Column.i8s("lnk_w", l.lnk_w))
+    out.push(Column.f32s("lnk_scale", [l.lnk_scale]))
+    out
+}
+
+/// The (first, count) pair every detail-tier chunk starts with.
+fn id_span(c: Chunk) -> (u32, u32) fails { PackError } {
+    require(c, "ids", .U32, 2u64)?
+    let ids = c.u32s("ids")?
+    (ids[0u64], ids[1u64])
+}
+
+pub fn DetailBlock.from_chunk(c: Chunk, m: Manifest) -> DetailBlock fails { PackError } {
+    require_kind(c, DETAIL_BLOCK)?
+    let (first, count) = id_span(c)?
+    if first.to_u64() + count.to_u64() > m.descriptor.neuron_count.to_u64() {
+        fail bad_column("ids", "past neuron_count")
+    }
+    let lens = column_len(c, "lens_nid", .U32)?
+    require(c, "lens_id", .U8, lens)?
+    require(c, "lens_pole", .U8, lens)?
+    require(c, "lens_tok", .U32, lens)?
+    require(c, "lens_score", .F32, lens)?
+    let link = column_len(c, "link_nid", .U32)?
+    require(c, "link_dir", .U8, link)?
+    require(c, "link_other", .U32, link)?
+    require(c, "link_w", .F32, link)?
+    require(c, "link_kind", .U8, link)?
+    let stat = column_len(c, "stat_nid", .U32)?
+    require(c, "stat_pole", .U8, stat)?
+    require(c, "stat_id", .U16, stat)?
+    require(c, "stat_v", .F32, stat)?
+    let b = DetailBlock {
+        first,
+        count,
+        lens_nid: c.u32s("lens_nid")?,
+        lens_id: c.u8s("lens_id")?,
+        lens_pole: c.u8s("lens_pole")?,
+        lens_tok: c.u32s("lens_tok")?,
+        lens_score: c.f32s("lens_score")?,
+        link_nid: c.u32s("link_nid")?,
+        link_dir: c.u8s("link_dir")?,
+        link_other: c.u32s("link_other")?,
+        link_w: c.f32s("link_w")?,
+        link_kind: c.u8s("link_kind")?,
+        stat_nid: c.u32s("stat_nid")?,
+        stat_pole: c.u8s("stat_pole")?,
+        stat_id: c.u16s("stat_id")?,
+        stat_v: c.f32s("stat_v")?,
+    }
+    require_below("lens_tok", b.lens_tok, m.vocab_local_count)?
+    require_below("link_other", b.link_other, m.descriptor.neuron_count)?
+    b
+}
+
+pub fn DetailBlock.to_columns(b: DetailBlock) -> Vec<Column> {
+    let out: Vec<Column> = Vec.new()
+    out.push(Column.u32s("ids", [b.first, b.count]))
+    out.push(Column.u32s("lens_nid", b.lens_nid))
+    out.push(Column.u8s("lens_id", b.lens_id))
+    out.push(Column.u8s("lens_pole", b.lens_pole))
+    out.push(Column.u32s("lens_tok", b.lens_tok))
+    out.push(Column.f32s("lens_score", b.lens_score))
+    out.push(Column.u32s("link_nid", b.link_nid))
+    out.push(Column.u8s("link_dir", b.link_dir))
+    out.push(Column.u32s("link_other", b.link_other))
+    out.push(Column.f32s("link_w", b.link_w))
+    out.push(Column.u8s("link_kind", b.link_kind))
+    out.push(Column.u32s("stat_nid", b.stat_nid))
+    out.push(Column.u8s("stat_pole", b.stat_pole))
+    out.push(Column.u16s("stat_id", b.stat_id))
+    out.push(Column.f32s("stat_v", b.stat_v))
+    out
+}
+
+/// The row range [start, end) holding `id` in a column sorted by neuron.
+fn neuron_rows(nids: [u32], id: u32) -> (u64, u64) {
+    let start = std.slice.partition_point(nids) { (n: u32) -> bool => n < id }
+    let end = std.slice.partition_point(nids) { (n: u32) -> bool => n <= id }
+    (start, end)
+}
+
+/// Lens rows of neuron `id`.
+pub fn DetailBlock.rows_of(b: DetailBlock, id: u32) -> (u64, u64) { neuron_rows(b.lens_nid, id) }
+
+/// Link rows of neuron `id`, both directions.
+pub fn DetailBlock.links_of(b: DetailBlock, id: u32) -> (u64, u64) { neuron_rows(b.link_nid, id) }
+
+pub fn DetailBlock.stats_of(b: DetailBlock, id: u32) -> (u64, u64) { neuron_rows(b.stat_nid, id) }
+
+pub fn VocabBlock.from_chunk(c: Chunk) -> VocabBlock fails { PackError } {
+    require_kind(c, VOCAB_BLOCK)?
+    let (first, count) = id_span(c)?
+    require(c, "global", .U32, count.to_u64())?
+    require(c, "txt_off", .U32, count.to_u64() + 1u64)?
+    let _ = column_len(c, "txt", .U8)?
+    let b = VocabBlock { first, global: c.u32s("global")?, txt_off: c.u32s("txt_off")?, txt: c.u8s("txt")? }
+    require_offsets("txt_off", b.txt_off, b.txt.len())?
+    for i in 0..count.to_u64() {
+        let entry = b.txt[b.txt_off[i].to_u64()..b.txt_off[i + 1u64].to_u64()]
+        if (try std.text.from_utf8_slice(entry)).is_err() { fail bad_column("txt", "entry $i is not UTF-8") }
+    }
+    b
+}
+
+pub fn VocabBlock.to_columns(b: VocabBlock) -> Vec<Column> {
+    let out: Vec<Column> = Vec.new()
+    out.push(Column.u32s("ids", [b.first, b.global.len().to_u32()]))
+    out.push(Column.u32s("global", b.global))
+    out.push(Column.u32s("txt_off", b.txt_off))
+    out.push(Column.u8s("txt", b.txt))
+    out
+}
+
+/// The string of local token id `local`, empty when the block does not hold it.
+pub fn VocabBlock.text(b: VocabBlock, local: u32) -> str {
+    if local < b.first || (local - b.first).to_u64() >= b.global.len() { return "" }
+    let i = (local - b.first).to_u64()
+    // from_chunk validated every entry, so nothing is replaced here.
+    std.text.from_utf8_lossy(b.txt[b.txt_off[i].to_u64()..b.txt_off[i + 1u64].to_u64()])
+}
+
+pub fn TokenIndexBlock.from_chunk(c: Chunk, m: Manifest) -> TokenIndexBlock fails { PackError } {
+    require_kind(c, TOKEN_INDEX)?
+    let (first, count) = id_span(c)?
+    require(c, "post_off", .U32, count.to_u64() + 1u64)?
+    let postings = column_len(c, "post_nid", .U32)?
+    require(c, "post_lens", .U8, postings)?
+    require(c, "post_pole", .U8, postings)?
+    let b = TokenIndexBlock {
+        first,
+        post_off: c.u32s("post_off")?,
+        post_nid: c.u32s("post_nid")?,
+        post_lens: c.u8s("post_lens")?,
+        post_pole: c.u8s("post_pole")?,
+    }
+    require_offsets("post_off", b.post_off, postings)?
+    require_below("post_nid", b.post_nid, m.descriptor.neuron_count)?
+    b
+}
+
+pub fn TokenIndexBlock.to_columns(b: TokenIndexBlock) -> Vec<Column> {
+    let out: Vec<Column> = Vec.new()
+    out.push(Column.u32s("ids", [b.first, (b.post_off.len() - 1u64).to_u32()]))
+    out.push(Column.u32s("post_off", b.post_off))
+    out.push(Column.u32s("post_nid", b.post_nid))
+    out.push(Column.u8s("post_lens", b.post_lens))
+    out.push(Column.u8s("post_pole", b.post_pole))
+    out
+}

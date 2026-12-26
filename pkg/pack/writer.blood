@@ -1,0 +1,203 @@
+namespace nx.pack
+
+pub struct ManifestBase {
+    pub descriptor_json: std.json.Value,
+    pub params: Params,
+    pub lenses: Vec<LensInfo>,
+    pub default_lens: u32,
+    pub stats: Vec<str>,
+    pub enums: Vec<(str, Vec<str>)>,
+    pub vocab_local_count: u32,
+    pub vocab_block: u32,
+    pub index_block: u32,
+    pub sources: Vec<(str, str, str)>,
+    pub notices: Vec<str>,
+}
+
+pub struct PackFiles { pub manifest: Vec<u8>, pub segments: Vec<(str, Vec<u8>)> }
+
+pub struct PackWriter {
+    limit: u64,
+    segments: Vec<(str, Vec<u8>)>,
+    current: Vec<u8>,
+    chunks: Vec<ChunkEntry>,
+}
+
+pub fn PackWriter.new(seg_limit: u64) -> PackWriter {
+    PackWriter { limit: seg_limit, segments: Vec.new(), current: Vec.new(), chunks: Vec.new() }
+}
+
+pub fn PackWriter.add(
+    mut w: PackWriter,
+    tier: str,
+    kind: str,
+    key: str,
+    raw: [u8],
+    zstd: bool,
+) fails { PackError } {
+    // std.compress.zstd has one level; its one-shot frames record the content size readers check.
+    let stored = if zstd { std.compress.zstd.compress(raw) } else { std.slice.to_vec(raw) }
+    if stored.len() > w.limit { fail PackError.Manifest { why: "chunk $key is larger than the segment limit" } }
+    if w.current.len() + stored.len() > w.limit { w.flush() }
+    w.chunks.push(ChunkEntry {
+        tier: tier.clone(),
+        kind: kind.clone(),
+        key: key.clone(),
+        seg: w.segments.len().to_u32(),
+        offset: w.current.len(),
+        length: stored.len(),
+        raw_length: raw.len(),
+        codec: if zstd { "zstd" } else { "none" },
+        sha256: nx.formats.sha256_hex(stored),
+    })
+    w.current.append_copy(stored)
+}
+
+fn PackWriter.flush(mut w: PackWriter) {
+    if w.current.len() == 0u64 { return }
+    let full = std.mem.replace(mut w.current, Vec.new())
+    w.segments.push((segment_path(w.segments.len()), full))
+}
+
+pub fn PackWriter.finish(move w: PackWriter, base: ManifestBase) -> PackFiles fails { PackError } {
+    w.flush()
+    let (_, descriptor_hash) = checked_descriptor(base.descriptor_json)?
+    w.chunks.sort_by { (a: ChunkEntry, b: ChunkEntry) -> std.Ordering =>
+        if precedes(a.kind, a.key, b.kind, b.key) {
+            std.Ordering.Less
+        } else if precedes(b.kind, b.key, a.kind, a.key) {
+            std.Ordering.Greater
+        } else {
+            std.Ordering.Equal
+        }
+    }
+    for i in 1..w.chunks.len() {
+        if w.chunks[i].key == w.chunks[i - 1u64].key {
+            fail PackError.Manifest { why: "duplicate chunk key ${w.chunks[i].key}" }
+        }
+    }
+    let document = manifest_value(base, descriptor_hash, w.segments, w.chunks)
+    let manifest = try { nx.formats.canonical_json(document)? } catch {
+        e => fail PackError.Manifest { why: e.why },
+    }
+    PackFiles { manifest, segments: w.segments }
+}
+
+struct Obj { keys: buf<str>, values: buf<std.json.Value> }
+
+fn Obj.new() -> Obj { Obj { keys: std.buf.new(), values: std.buf.new() } }
+
+fn Obj.put(mut o: Obj, key: str, move value: std.json.Value) {
+    std.buf.push(mut o.keys, key.clone())
+    std.buf.push(mut o.values, move value)
+}
+
+fn Obj.text(mut o: Obj, key: str, value: str) { o.put(key, std.json.Value.Str { value: value.clone() }) }
+
+fn Obj.int(mut o: Obj, key: str, value: u64) { o.put(key, std.json.Value.from_u64(value)) }
+
+fn Obj.value(move o: Obj) -> std.json.Value { std.json.Value.Object { keys: o.keys, values: o.values } }
+
+fn string_list(xs: [str]) -> std.json.Value {
+    let items: buf<std.json.Value> = std.buf.new()
+    for i in 0..xs.len() { std.buf.push(mut items, std.json.Value.Str { value: xs[i].clone() }) }
+    std.json.Value.List { items }
+}
+
+fn manifest_value(
+    base: ManifestBase,
+    descriptor_hash: str,
+    segments: [(str, Vec<u8>)],
+    chunks: [ChunkEntry],
+) -> std.json.Value {
+    let doc = Obj.new()
+    doc.text("format", "nx.pack")
+    doc.int("version", 1u64)
+    doc.int("min_reader", 1u64)
+    doc.put("descriptor", base.descriptor_json.clone())
+    doc.text("descriptor_hash", descriptor_hash)
+    doc.put("params", params_value(base.params))
+    doc.put("lenses", lenses_value(base.lenses))
+    doc.int("default_lens", base.default_lens.to_u64())
+    doc.put("stats", string_list(base.stats))
+    let enums = Obj.new()
+    for i in 0..base.enums.len() { enums.put(base.enums[i].0, string_list(base.enums[i].1)) }
+    doc.put("enums", enums.value())
+    let vocab = Obj.new()
+    vocab.int("local_count", base.vocab_local_count.to_u64())
+    vocab.int("block", base.vocab_block.to_u64())
+    doc.put("vocab", vocab.value())
+    let index = Obj.new()
+    index.int("block", base.index_block.to_u64())
+    doc.put("index", index.value())
+    doc.put("segments", segments_value(segments))
+    doc.put("chunks", chunks_value(chunks))
+    doc.put("sources", sources_value(base.sources))
+    doc.put("notices", string_list(base.notices))
+    doc.value()
+}
+
+fn params_value(p: Params) -> std.json.Value {
+    let o = Obj.new()
+    o.int("link_window", p.link_window.to_u64())
+    o.int("map_tokens_per_pole", p.map_tokens_per_pole.to_u64())
+    o.int("map_links_per_direction", p.map_links_per_direction.to_u64())
+    o.int("lod_grid", p.lod_grid.to_u64())
+    o.int("xy_scale", p.xy_scale.to_u64())
+    o.value()
+}
+
+fn lenses_value(lenses: [LensInfo]) -> std.json.Value {
+    let items: buf<std.json.Value> = std.buf.new()
+    for i in 0..lenses.len() {
+        let o = Obj.new()
+        o.int("id", lenses[i].id.to_u64())
+        o.text("name", lenses[i].name)
+        o.text("kind", lenses[i].kind)
+        o.text("score", lenses[i].score)
+        std.buf.push(mut items, o.value())
+    }
+    std.json.Value.List { items }
+}
+
+fn segments_value(segments: [(str, Vec<u8>)]) -> std.json.Value {
+    let items: buf<std.json.Value> = std.buf.new()
+    for i in 0..segments.len() {
+        let o = Obj.new()
+        o.text("path", segments[i].0)
+        o.int("size", segments[i].1.len())
+        o.text("sha256", nx.formats.sha256_hex(segments[i].1))
+        std.buf.push(mut items, o.value())
+    }
+    std.json.Value.List { items }
+}
+
+fn chunks_value(chunks: [ChunkEntry]) -> std.json.Value {
+    let items: buf<std.json.Value> = std.buf.new()
+    for i in 0..chunks.len() {
+        let o = Obj.new()
+        o.text("tier", chunks[i].tier)
+        o.text("kind", chunks[i].kind)
+        o.text("key", chunks[i].key)
+        o.int("seg", chunks[i].seg.to_u64())
+        o.int("offset", chunks[i].offset)
+        o.int("length", chunks[i].length)
+        o.int("raw_length", chunks[i].raw_length)
+        o.text("codec", chunks[i].codec)
+        o.text("sha256", chunks[i].sha256)
+        std.buf.push(mut items, o.value())
+    }
+    std.json.Value.List { items }
+}
+
+fn sources_value(sources: [(str, str, str)]) -> std.json.Value {
+    let items: buf<std.json.Value> = std.buf.new()
+    for i in 0..sources.len() {
+        let o = Obj.new()
+        o.text("name", sources[i].0)
+        o.text("revision", sources[i].1)
+        o.text("licence", sources[i].2)
+        std.buf.push(mut items, o.value())
+    }
+    std.json.Value.List { items }
+}

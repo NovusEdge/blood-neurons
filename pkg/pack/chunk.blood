@@ -1,0 +1,243 @@
+namespace nx.pack
+
+const HEADER_LEN: u64 = 16u64
+const ENTRY_LEN: u64 = 40u64
+const NAME_LEN: u64 = 16u64
+
+@derive(Copy, Eq)
+pub enum DType { U8, I8, U16, I16, U32, I32, U64, I64, F32, F64 }
+
+fn DType.code(d: DType) -> u8 {
+    match d {
+        .U8 => 1u8,
+        .I8 => 2u8,
+        .U16 => 3u8,
+        .I16 => 4u8,
+        .U32 => 5u8,
+        .I32 => 6u8,
+        .U64 => 7u8,
+        .I64 => 8u8,
+        .F32 => 9u8,
+        .F64 => 10u8,
+    }
+}
+
+fn DType.size(d: DType) -> u64 {
+    match d {
+        .U8 | .I8 => 1u64,
+        .U16 | .I16 => 2u64,
+        .U32 | .I32 | .F32 => 4u64,
+        .U64 | .I64 | .F64 => 8u64,
+    }
+}
+
+fn dtype_of(code: u8) -> Option<DType> {
+    match code {
+        1u8 => .Some(.U8),
+        2u8 => .Some(.I8),
+        3u8 => .Some(.U16),
+        4u8 => .Some(.I16),
+        5u8 => .Some(.U32),
+        6u8 => .Some(.I32),
+        7u8 => .Some(.U64),
+        8u8 => .Some(.I64),
+        9u8 => .Some(.F32),
+        10u8 => .Some(.F64),
+        _ => .None,
+    }
+}
+
+/// A column to be encoded: `bytes` holds `count` little-endian elements of `dtype`.
+pub struct Column { pub name: str, pub dtype: DType, pub count: u64, pub bytes: Vec<u8> }
+
+pub fn Column.u8s(name: str, v: [u8]) -> Column {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(v)
+    column_of(name, .U8, v.len(), move out)
+}
+
+pub fn Column.i8s(name: str, v: [i8]) -> Column {
+    let out = std.bytes.Bytes.new()
+    for x in v { out.push_byte(x.to_u8()) }
+    column_of(name, .I8, v.len(), move out)
+}
+
+pub fn Column.u16s(name: str, v: [u16]) -> Column {
+    let out = std.bytes.Bytes.new()
+    for x in v { out.push_u16_le(x) }
+    column_of(name, .U16, v.len(), move out)
+}
+
+pub fn Column.u32s(name: str, v: [u32]) -> Column {
+    let out = std.bytes.Bytes.new()
+    for x in v { out.push_u32_le(x) }
+    column_of(name, .U32, v.len(), move out)
+}
+
+pub fn Column.f32s(name: str, v: [f32]) -> Column {
+    let out = std.bytes.Bytes.new()
+    for x in v { nx.formats.put_f32(mut out, x) }
+    column_of(name, .F32, v.len(), move out)
+}
+
+fn column_of(name: str, dtype: DType, count: u64, move out: std.bytes.Bytes) -> Column {
+    Column { name: name.clone(), dtype, count, bytes: out.into_vec() }
+}
+
+fn pad8(n: u64) -> u64 { (n + 7u64) / 8u64 * 8u64 }
+
+fn is_name(name: [u8]) -> bool {
+    if name.len() == 0u64 || name.len() > NAME_LEN { return false }
+    for c in name {
+        let ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn encode_chunk(kind: u16, cols: [Column]) -> Vec<u8> fails { PackError } {
+    for i in 0..cols.len() {
+        let name = cols[i].name.clone()
+        if !is_name(std.bytes.of_str(name)) { fail PackError.Column { name, why: "name is not [a-z0-9_]{1,16}" } }
+        for j in 0..i {
+            if cols[j].name == name { fail PackError.Column { name, why: "duplicate name" } }
+        }
+        if cols[i].bytes.len() != cols[i].count * cols[i].dtype.size() {
+            fail PackError.Column { name, why: "byte length does not match the element count" }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("NXC1")
+    out.push_u16_le(kind)
+    out.push_u16_le(0u16)
+    out.push_u32_le(cols.len().to_u32())
+    out.push_u32_le(0u32)
+    let at = pad8(HEADER_LEN + ENTRY_LEN * cols.len())
+    for i in 0..cols.len() {
+        let name_at = out.len()
+        out.push_str(cols[i].name)
+        out.resize(name_at + NAME_LEN, 0u8)
+        out.push_byte(cols[i].dtype.code())
+        out.resize(name_at + NAME_LEN + 8u64, 0u8)
+        out.push_u64_le(cols[i].count)
+        out.push_u64_le(at)
+        at = pad8(at + cols[i].bytes.len())
+    }
+    for i in 0..cols.len() {
+        out.push_bytes(cols[i].bytes)
+        out.resize(pad8(out.len()), 0u8)
+    }
+    out.into_vec()
+}
+
+/// One directory entry of a decoded chunk; `offset` is from the start of the chunk.
+pub struct ColumnRef { pub name: str, pub dtype: DType, pub count: u64, pub offset: u64 }
+
+pub struct Chunk { pub kind: u16, pub raw: Vec<u8>, pub cols: Vec<ColumnRef> }
+
+pub fn decode_chunk(move raw: Vec<u8>) -> Chunk fails { PackError } {
+    let len = raw.len()
+    if len < HEADER_LEN { fail PackError.Truncated { what: "chunk header" } }
+    if raw[0u64..4u64] != std.bytes.of_str("NXC1") { fail PackError.Magic }
+    if len % 8u64 != 0u64 { fail PackError.Truncated { what: "chunk length is not a multiple of 8" } }
+    let kind = u16_at(raw, 4u64)?
+    let column_count = u32_at(raw, 8u64)?.to_u64()
+    let directory_end = HEADER_LEN + ENTRY_LEN * column_count
+    if directory_end > len { fail PackError.Truncated { what: "column directory" } }
+    let cols: Vec<ColumnRef> = Vec.new()
+    let last_end = directory_end
+    for i in 0..column_count {
+        let entry = HEADER_LEN + ENTRY_LEN * i
+        let name = column_name(raw[entry..entry + NAME_LEN])?
+        let .Some(dtype) = dtype_of(raw[entry + NAME_LEN]) else { fail PackError.DType { name } }
+        let count = u64_at(raw, entry + 24u64)?
+        let offset = u64_at(raw, entry + 32u64)?
+        if offset % 8u64 != 0u64 || offset < last_end {
+            fail PackError.Column { name, why: "offset not aligned or overlapping" }
+        }
+        // Divided, so a hostile count cannot overflow the multiplication.
+        if offset > len || count > (len - offset) / dtype.size() {
+            fail PackError.Column { name, why: "data past the end of the chunk" }
+        }
+        for j in 0..cols.len() {
+            if cols[j].name == name { fail PackError.Column { name, why: "duplicate name" } }
+        }
+        last_end = offset + count * dtype.size()
+        cols.push(ColumnRef { name, dtype, count, offset })
+    }
+    if len != pad8(last_end) { fail PackError.Truncated { what: "bytes after the last column" } }
+    Chunk { kind, raw, cols }
+}
+
+/// The name is the bytes before the first NUL; every byte after it must be NUL too.
+fn column_name(field: [u8]) -> str fails { PackError } {
+    let end = 0u64
+    while end < field.len() && field[end] != 0u8 { end += 1u64 }
+    for i in end..field.len() {
+        if field[i] != 0u8 { fail PackError.Column { name: "", why: "name is not NUL padded" } }
+    }
+    if !is_name(field[0u64..end]) { fail PackError.Column { name: "", why: "name is not [a-z0-9_]{1,16}" } }
+    std.text.from_utf8_lossy(field[0u64..end])
+}
+
+fn u16_at(b: [u8], at: u64) -> u16 fails { PackError } {
+    try { nx.formats.read_u16(b, at)? } catch {
+        nx.formats.Truncated { .. } => fail PackError.Truncated { what: "chunk" },
+    }
+}
+
+fn u32_at(b: [u8], at: u64) -> u32 fails { PackError } {
+    try { nx.formats.read_u32(b, at)? } catch {
+        nx.formats.Truncated { .. } => fail PackError.Truncated { what: "chunk" },
+    }
+}
+
+fn u64_at(b: [u8], at: u64) -> u64 fails { PackError } {
+    try { nx.formats.read_u64(b, at)? } catch {
+        nx.formats.Truncated { .. } => fail PackError.Truncated { what: "chunk" },
+    }
+}
+
+/// The directory entry named `name`, as (offset, count). Columns are found by name, never by position.
+fn Chunk.locate(c: Chunk, name: str, want: DType) -> (u64, u64) fails { PackError } {
+    for i in 0..c.cols.len() {
+        if c.cols[i].name == name {
+            if c.cols[i].dtype != want { fail PackError.DType { name: name.clone() } }
+            return (c.cols[i].offset, c.cols[i].count)
+        }
+    }
+    fail PackError.Missing { name: name.clone() }
+}
+
+pub fn Chunk.u8s(c: Chunk, name: str) -> Vec<u8> fails { PackError } {
+    let (offset, count) = c.locate(name, .U8)?
+    std.slice.to_vec(c.raw[offset..offset + count])
+}
+
+pub fn Chunk.i8s(c: Chunk, name: str) -> Vec<i8> fails { PackError } {
+    let (offset, count) = c.locate(name, .I8)?
+    let out: Vec<i8> = Vec.with_capacity(count)
+    for i in 0..count { out.push(c.raw[offset + i].to_i8()) }
+    out
+}
+
+pub fn Chunk.u16s(c: Chunk, name: str) -> Vec<u16> fails { PackError } {
+    let (offset, count) = c.locate(name, .U16)?
+    let out: Vec<u16> = Vec.with_capacity(count)
+    for i in 0..count { out.push(u16_at(c.raw, offset + 2u64 * i)?) }
+    out
+}
+
+pub fn Chunk.u32s(c: Chunk, name: str) -> Vec<u32> fails { PackError } {
+    let (offset, count) = c.locate(name, .U32)?
+    let out: Vec<u32> = Vec.with_capacity(count)
+    for i in 0..count { out.push(u32_at(c.raw, offset + 4u64 * i)?) }
+    out
+}
+
+pub fn Chunk.f32s(c: Chunk, name: str) -> Vec<f32> fails { PackError } {
+    let (offset, count) = c.locate(name, .F32)?
+    let out: Vec<f32> = Vec.with_capacity(count)
+    for i in 0..count { out.push(std.f32.from_bits(u32_at(c.raw, offset + 4u64 * i)?)) }
+    out
+}

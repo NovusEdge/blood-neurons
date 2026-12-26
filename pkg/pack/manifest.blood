@@ -1,0 +1,278 @@
+namespace nx.pack
+
+pub const READER_VERSION: u32 = 1u32
+pub const SEGMENT_LIMIT: u64 = 25165824u64
+
+// Bounds K and M so that the column lengths n * 2 * K cannot overflow in from_chunk.
+const MAX_PER_NEURON: u64 = 1024u64
+const MAX_U32: u64 = 4_294_967_295u64
+const MAX_INT: u64 = 9_007_199_254_740_991u64
+
+pub struct ChunkEntry {
+    pub tier: str,
+    pub kind: str,
+    pub key: str,
+    pub seg: u32,
+    pub offset: u64,
+    pub length: u64,
+    pub raw_length: u64,
+    pub codec: str,
+    pub sha256: str,
+}
+
+pub struct SegmentEntry { pub path: str, pub size: u64, pub sha256: str }
+
+pub struct LensInfo { pub id: u32, pub name: str, pub kind: str, pub score: str }
+
+@derive(Copy, Eq)
+pub struct Params {
+    pub link_window: u32,
+    pub map_tokens_per_pole: u32,
+    pub map_links_per_direction: u32,
+    pub lod_grid: u32,
+    pub xy_scale: u32,
+}
+
+pub struct Manifest {
+    pub version: u32,
+    pub min_reader: u32,
+    pub descriptor: nx.formats.Descriptor,
+    pub descriptor_hash: str,
+    pub params: Params,
+    pub lenses: Vec<LensInfo>,
+    pub default_lens: u32,
+    pub stats: Vec<str>,
+    pub enums: Vec<(str, Vec<str>)>,
+    pub vocab_local_count: u32,
+    pub vocab_block: u32,
+    pub index_block: u32,
+    pub segments: Vec<SegmentEntry>,
+    pub chunks: Vec<ChunkEntry>,
+    pub sources: Vec<(str, str, str)>,
+    pub notices: Vec<str>,
+}
+
+pub fn parse_manifest(b: [u8]) -> Manifest fails { PackError } {
+    let doc = try { std.json.Value.parse_bytes(b)? } catch {
+        std.json.Bad { .. } => fail PackError.Manifest { why: "not valid JSON" },
+    }
+    if text(doc, "format")? != "nx.pack" { fail PackError.Manifest { why: "format is not nx.pack" } }
+    // Before any other member: a newer pack may have changed all of them.
+    let min_reader = uint(doc, "min_reader", MAX_INT)?
+    if min_reader > READER_VERSION.to_u64() {
+        fail PackError.TooNew { min_reader: std.num.min<u64>(min_reader, MAX_U32).to_u32() }
+    }
+    let (descriptor, descriptor_hash) = checked_descriptor(member(doc, "descriptor")?)?
+    if text(doc, "descriptor_hash")? != descriptor_hash {
+        fail PackError.Manifest { why: "descriptor_hash does not match the descriptor" }
+    }
+    let vocab = member(doc, "vocab")?
+    let segments = parse_segments(array(doc, "segments")?)?
+    let chunks = parse_chunks(array(doc, "chunks")?, segments)?
+    Manifest {
+        version: small(doc, "version")?,
+        min_reader: min_reader.to_u32(),
+        descriptor,
+        descriptor_hash,
+        params: parse_params(member(doc, "params")?)?,
+        lenses: parse_lenses(array(doc, "lenses")?)?,
+        default_lens: small(doc, "default_lens")?,
+        stats: strings(array(doc, "stats")?)?,
+        enums: parse_enums(member(doc, "enums")?)?,
+        vocab_local_count: small(vocab, "local_count")?,
+        vocab_block: positive(vocab, "block")?,
+        index_block: positive(member(doc, "index")?, "block")?,
+        segments,
+        chunks,
+        sources: parse_sources(array(doc, "sources")?)?,
+        notices: strings(array(doc, "notices")?)?,
+    }
+}
+
+/// Parses the descriptor and returns it with its hash, which `meta.hash` must equal.
+fn checked_descriptor(v: std.json.Value) -> (nx.formats.Descriptor, str) fails { PackError } {
+    let descriptor = try { nx.formats.parse_descriptor(v)? } catch {
+        e => fail PackError.Manifest { why: "descriptor: ${e}" },
+    }
+    let digest = try { nx.formats.descriptor_hash(v)? } catch {
+        e => fail PackError.Manifest { why: "descriptor: ${e}" },
+    }
+    if descriptor.hash != digest { fail PackError.Manifest { why: "meta.hash is missing or does not match" } }
+    (descriptor, digest)
+}
+
+fn member(v: std.json.Value, key: str) -> std.json.Value fails { PackError } {
+    let .Some(found) = v.get_view(key) else { fail PackError.Manifest { why: "missing member $key" } }
+    found.to_owned()
+}
+
+fn array(v: std.json.Value, key: str) -> std.json.Value fails { PackError } {
+    let found = member(v, key)?
+    if !found.is_array() { fail PackError.Manifest { why: "$key is not an array" } }
+    found
+}
+
+fn element(v: std.json.Value, i: u64) -> std.json.Value fails { PackError } {
+    let .Some(found) = v.at_view(i) else { fail PackError.Manifest { why: "missing array element" } }
+    found.to_owned()
+}
+
+fn text(v: std.json.Value, key: str) -> str fails { PackError } {
+    let .Some(s) = member(v, key)?.as_str() else { fail PackError.Manifest { why: "$key is not a string" } }
+    s
+}
+
+fn uint(v: std.json.Value, key: str, max: u64) -> u64 fails { PackError } {
+    let .Some(n) = member(v, key)?.as_u64() else { fail PackError.Manifest { why: "$key is not an integer" } }
+    if n > max { fail PackError.Manifest { why: "$key is out of range" } }
+    n
+}
+
+fn small(v: std.json.Value, key: str) -> u32 fails { PackError } { uint(v, key, MAX_U32)?.to_u32() }
+
+fn positive(v: std.json.Value, key: str) -> u32 fails { PackError } {
+    let n = small(v, key)?
+    if n == 0u32 { fail PackError.Manifest { why: "$key is zero" } }
+    n
+}
+
+fn strings(v: std.json.Value) -> Vec<str> fails { PackError } {
+    let out: Vec<str> = Vec.new()
+    for i in 0..v.len() {
+        let .Some(s) = element(v, i)?.as_str() else { fail PackError.Manifest { why: "array element is not a string" } }
+        out.push(s)
+    }
+    out
+}
+
+fn parse_params(v: std.json.Value) -> Params fails { PackError } {
+    Params {
+        link_window: small(v, "link_window")?,
+        map_tokens_per_pole: uint(v, "map_tokens_per_pole", MAX_PER_NEURON)?.to_u32(),
+        map_links_per_direction: uint(v, "map_links_per_direction", MAX_PER_NEURON)?.to_u32(),
+        lod_grid: positive(v, "lod_grid")?,
+        xy_scale: small(v, "xy_scale")?,
+    }
+}
+
+fn parse_lenses(v: std.json.Value) -> Vec<LensInfo> fails { PackError } {
+    let out: Vec<LensInfo> = Vec.new()
+    for i in 0..v.len() {
+        let lens = element(v, i)?
+        out.push(LensInfo {
+            id: small(lens, "id")?,
+            name: text(lens, "name")?,
+            kind: text(lens, "kind")?,
+            score: text(lens, "score")?,
+        })
+    }
+    out
+}
+
+fn parse_enums(v: std.json.Value) -> Vec<(str, Vec<str>)> fails { PackError } {
+    let out: Vec<(str, Vec<str>)> = Vec.new()
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if !values[i].is_array() { fail PackError.Manifest { why: "enum is not an array" } }
+                out.push((keys[i].clone(), strings(values[i])?))
+            }
+        }
+        _ => fail PackError.Manifest { why: "enums is not an object" },
+    }
+    out
+}
+
+fn parse_sources(v: std.json.Value) -> Vec<(str, str, str)> fails { PackError } {
+    let out: Vec<(str, str, str)> = Vec.new()
+    for i in 0..v.len() {
+        let source = element(v, i)?
+        out.push((text(source, "name")?, text(source, "revision")?, text(source, "licence")?))
+    }
+    out
+}
+
+// The path is checked because a loader appends it to a directory or URL.
+fn segment_path(index: u64) -> str { "seg/${zero_pad(index, 4u64)}.bin" }
+
+fn zero_pad(n: u64, width: u64) -> str {
+    let digits = "$n"
+    if digits.len() >= width { return digits }
+    "${"0".repeat(width - digits.len())}$digits"
+}
+
+fn parse_segments(v: std.json.Value) -> Vec<SegmentEntry> fails { PackError } {
+    let out: Vec<SegmentEntry> = Vec.new()
+    for i in 0..v.len() {
+        let segment = element(v, i)?
+        let path = text(segment, "path")?
+        if path != segment_path(i) { fail PackError.Manifest { why: "segment $i has the wrong path" } }
+        out.push(SegmentEntry { path, size: uint(segment, "size", SEGMENT_LIMIT)?, sha256: text(segment, "sha256")? })
+    }
+    out
+}
+
+/// Position of a kind in the chunk order of specs/pack-format.md; unknown kinds come last.
+fn kind_rank(kind: str) -> u64 {
+    if kind == "overview" { return 0u64 }
+    if kind == "map_layer" { return 1u64 }
+    if kind == "detail_block" { return 2u64 }
+    if kind == "vocab_block" { return 3u64 }
+    if kind == "token_index" { return 4u64 }
+    5u64
+}
+
+fn precedes(a_kind: str, a_key: str, b_kind: str, b_key: str) -> bool {
+    let a_rank = kind_rank(a_kind)
+    let b_rank = kind_rank(b_kind)
+    if a_rank != b_rank { return a_rank < b_rank }
+    if a_kind != b_kind { return a_kind < b_kind }
+    a_key < b_key
+}
+
+fn parse_chunks(v: std.json.Value, segments: [SegmentEntry]) -> Vec<ChunkEntry> fails { PackError } {
+    let out: Vec<ChunkEntry> = Vec.new()
+    for i in 0..v.len() {
+        let c = element(v, i)?
+        let entry = ChunkEntry {
+            tier: text(c, "tier")?,
+            kind: text(c, "kind")?,
+            key: text(c, "key")?,
+            seg: small(c, "seg")?,
+            offset: uint(c, "offset", SEGMENT_LIMIT)?,
+            length: uint(c, "length", SEGMENT_LIMIT)?,
+            raw_length: uint(c, "raw_length", MAX_INT)?,
+            codec: text(c, "codec")?,
+            sha256: text(c, "sha256")?,
+        }
+        if entry.seg.to_u64() >= segments.len()
+            || entry.offset + entry.length > segments[entry.seg.to_u64()].size
+        {
+            fail PackError.Manifest { why: "chunk ${entry.key} lies outside its segment" }
+        }
+        // detail_key_for binary searches this order.
+        if i > 0u64 && !precedes(out[i - 1u64].kind, out[i - 1u64].key, entry.kind, entry.key) {
+            fail PackError.Manifest { why: "chunks are out of order at ${entry.key}" }
+        }
+        out.push(move entry)
+    }
+    out
+}
+
+pub fn Manifest.find(m: Manifest, key: str) -> Option<ChunkEntry> {
+    for i in 0..m.chunks.len() {
+        if m.chunks[i].key == key { return .Some(m.chunks[i].clone()) }
+    }
+    .None
+}
+
+/// The key of the detail block that holds neuron `id`.
+pub fn Manifest.detail_key_for(m: Manifest, id: u32) -> Option<str> {
+    if id >= m.descriptor.neuron_count { return .None }
+    let wanted = "D${zero_pad(id.to_u64(), 10u64)}"
+    let after = std.slice.partition_point(m.chunks) { (c: ChunkEntry) -> bool =>
+        !precedes("detail_block", wanted, c.kind, c.key)
+    }
+    if after == 0u64 || m.chunks[after - 1u64].kind != "detail_block" { return .None }
+    .Some(m.chunks[after - 1u64].key.clone())
+}

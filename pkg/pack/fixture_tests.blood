@@ -1,0 +1,196 @@
+namespace nx.pack
+
+// The fixtures were written by the Python reference, so these tests are the Blood and Python agreement.
+
+fn pack_file(pack: str, rel: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read("specs/fixtures/pack/$pack/$rel")?
+}
+
+fn load(pack: str) -> Manifest needs { std.sys.Fs } fails { std.sys.IoError, PackError } {
+    parse_manifest(pack_file(pack, "manifest.json")?)?
+}
+
+fn stored_bytes(pack: str, m: Manifest, e: ChunkEntry) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let segment = pack_file(pack, m.segments[e.seg.to_u64()].path)?
+    std.slice.to_vec(segment[e.offset..e.offset + e.length])
+}
+
+fn open_key(pack: str, m: Manifest, key: str) -> Chunk needs { std.sys.Fs } fails { std.sys.IoError, PackError } {
+    let .Some(e) = m.find(key) else { fail PackError.Missing { name: key.clone() } }
+    open_chunk(e, stored_bytes(pack, m, e)?)?
+}
+
+/// The error of the first chunk of `pack` that does not open.
+fn first_bad_chunk(pack: str, m: Manifest) -> Option<PackError> needs { std.sys.Fs } fails { std.sys.IoError } {
+    for i in 0..m.chunks.len() {
+        let bytes = stored_bytes(pack, m, m.chunks[i])?
+        match try open_chunk(m.chunks[i], move bytes) {
+            .Ok(_) => continue,
+            .Err(e) => return .Some(move e),
+        }
+    }
+    .None
+}
+
+/// The columns of `c` after a pass through the typed struct of its kind.
+fn typed_columns(c: Chunk, m: Manifest, map_block: u32) -> Vec<Column> fails { PackError } {
+    if c.kind == 1u16 { return Overview.from_chunk(c, m)?.to_columns() }
+    if c.kind == 2u16 { return MapLayer.from_chunk(c, m, map_block)?.to_columns() }
+    if c.kind == 3u16 { return DetailBlock.from_chunk(c, m)?.to_columns() }
+    if c.kind == 4u16 { return VocabBlock.from_chunk(c)?.to_columns() }
+    TokenIndexBlock.from_chunk(c, m)?.to_columns()
+}
+
+test "the tiny packs decode and re-encode to the same raw chunks" {
+    provide { std.sys.Host } {
+        for pack in ["tiny_none", "tiny_zstd"] {
+            let m = load(pack)?
+            let map_block = 0u32
+            for i in 0..m.chunks.len() {
+                let chunk = open_chunk(m.chunks[i], stored_bytes(pack, m, m.chunks[i])?)?
+                assert encode_chunk(chunk.kind, typed_columns(chunk, m, map_block)?)? == chunk.raw
+                if chunk.kind == 2u16 { map_block += 1u32 }
+            }
+            assert map_block == 2u32
+        }
+    }
+}
+
+test "map values match the reference" {
+    provide { std.sys.Host } {
+        let m = load("tiny_zstd")?
+        let layer = MapLayer.from_chunk(open_key("tiny_zstd", m, "L00")?, m, 0u32)?
+        assert layer.n == 8u32
+        assert layer.x.len() == 8u64
+        assert layer.x[2u64] == 40959u16
+        assert layer.y[4u64] == 49151u16
+        assert layer.bright[7u64] == 136u8
+        assert layer.tok[6u64] == 16u32
+        assert layer.lnk[2u64] == 9u32
+        assert layer.lnk_w[0u64] == -16i8
+        assert layer.lnk_w[12u64] == 32i8
+        assert std.f32.to_bits(layer.lnk_scale) == std.f32.to_bits(0.8f32)
+        let upper = MapLayer.from_chunk(open_key("tiny_zstd", m, "L01")?, m, 1u32)?
+        assert upper.id_base == 8u32
+        assert upper.lnk_w[6u64] == -127i8
+    }
+}
+
+test "detail values match the reference" {
+    provide { std.sys.Host } {
+        let m = load("tiny_none")?
+        let b = DetailBlock.from_chunk(open_key("tiny_none", m, "D0000000004")?, m)?
+        assert b.first == 4u32 && b.count == 4u32
+        assert b.lens_tok[1u64] == 5u32
+        assert std.f32.to_bits(b.lens_score[0u64]) == 0x7FC00000u32
+        assert std.f32.to_bits(b.lens_score[6u64]) == std.f32.to_bits(0.5f32)
+        assert b.link_other[1u64] == 13u32
+        assert std.f32.to_bits(b.link_w[1u64]) == std.f32.to_bits(-0.5f32)
+        assert std.f32.to_bits(b.stat_v[0u64]) == std.f32.to_bits(1.25f32)
+        assert b.stat_id[3u64] == 2u16
+    }
+}
+
+test "vocabulary text" {
+    provide { std.sys.Host } {
+        let m = load("tiny_zstd")?
+        let v = VocabBlock.from_chunk(open_key("tiny_zstd", m, "V00000000")?)?
+        assert v.text(3u32) == " cat"
+        assert v.text(4u32) == "\n"
+        assert v.text(8u32) == ""
+    }
+}
+
+test "detail blocks cover every id once and are found by id" {
+    provide { std.sys.Host } {
+        let m = load("tiny_none")?
+        let next = 0u32
+        for i in 0..m.chunks.len() {
+            if m.chunks[i].kind != "detail_block" { continue }
+            let chunk = open_chunk(m.chunks[i], stored_bytes("tiny_none", m, m.chunks[i])?)?
+            let b = DetailBlock.from_chunk(chunk, m)?
+            assert b.first == next
+            for id in b.first..b.first + b.count {
+                assert (m.detail_key_for(id) ?? "") == m.chunks[i].key
+                let (start, end) = b.rows_of(id)
+                assert start < end
+                for row in start..end { assert b.lens_nid[row] == id }
+                assert start == 0u64 || b.lens_nid[start - 1u64] != id
+                assert end == b.lens_nid.len() || b.lens_nid[end] != id
+            }
+            next += b.count
+        }
+        assert next == 16u32
+        assert m.detail_key_for(16u32).is_none()
+    }
+}
+
+// Writing the reference's content with the Blood writer must give the reference's bytes.
+test "the writer reproduces the uncompressed reference pack" {
+    provide { std.sys.Host } {
+        let m = load("tiny_none")?
+        let manifest_bytes = pack_file("tiny_none", "manifest.json")?
+        let document = std.json.Value.parse_bytes(manifest_bytes)?
+        let w = PackWriter.new(SEGMENT_LIMIT)
+        for i in 0..m.chunks.len() {
+            let c = open_chunk(m.chunks[i], stored_bytes("tiny_none", m, m.chunks[i])?)?
+            w.add(m.chunks[i].tier, m.chunks[i].kind, m.chunks[i].key, c.raw, false)?
+        }
+        let files = w.finish(ManifestBase {
+            descriptor_json: document.get("descriptor")?,
+            params: m.params,
+            lenses: m.lenses.clone(),
+            default_lens: m.default_lens,
+            stats: m.stats.clone(),
+            enums: m.enums.clone(),
+            vocab_local_count: m.vocab_local_count,
+            vocab_block: m.vocab_block,
+            index_block: m.index_block,
+            sources: m.sources.clone(),
+            notices: m.notices.clone(),
+        })?
+        assert files.manifest == manifest_bytes
+        assert files.segments.len() == 1u64
+        assert files.segments[0u64].1 == pack_file("tiny_none", "seg/0000.bin")?
+    }
+}
+
+test "a newer pack is reported as too new" {
+    provide { std.sys.Host } {
+        let bytes = pack_file("bad/min_reader_2", "manifest.json")?
+        match try parse_manifest(bytes) {
+            .Err(.TooNew { min_reader }) => assert min_reader == 2u32,
+            _ => assert false,
+        }
+    }
+}
+
+test "a truncated manifest is reported as damaged" {
+    provide { std.sys.Host } {
+        let bytes = pack_file("bad/truncated_manifest", "manifest.json")?
+        match try parse_manifest(bytes) {
+            .Err(.Manifest { .. }) => assert true,
+            _ => assert false,
+        }
+    }
+}
+
+test "a flipped byte fails the hash" {
+    provide { std.sys.Host } {
+        let m = load("bad/flipped_chunk")?
+        match first_bad_chunk("bad/flipped_chunk", m)? {
+            .Some(.Sha { key }) => assert key == "L00",
+            _ => assert false,
+        }
+    }
+}
+
+test "an unknown dtype is refused" {
+    provide { std.sys.Host } {
+        let m = load("bad/unknown_dtype")?
+        match first_bad_chunk("bad/unknown_dtype", m)? {
+            .Some(.DType { .. }) => assert true,
+            _ => assert false,
+        }
+    }
+}
