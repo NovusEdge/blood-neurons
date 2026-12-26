@@ -26,13 +26,14 @@ MessagePack was picked because Blood ships `pkg/msgpack` with a zero-copy bounde
 | `str` | str, UTF-8 |
 | `bin` | bin |
 | `bool`, `nil` | bool, nil |
-| `[T]`, `map` | array of T, map with string keys |
+| `[T]`, `map` | MessagePack array of T, map with string keys |
+| `dtype [shape]`, for example `u32 [N]` | a tensor (section 4) with that dtype and shape |
 
 Duplicate keys in a map are an error. Extension types are not used.
 
 ### Size limits
 
-These are the defaults of Blood's decoder, and a sender must stay within them.
+Every receiver accepts messages within these limits and may reject larger ones.
 
 | Limit | Value |
 |---|---|
@@ -92,8 +93,8 @@ The client sends `hello` first on every connection. It has no fields beyond the 
 
 | Result field | Type | Meaning |
 |---|---|---|
-| `descriptor` | map | The model descriptor of the loaded model (`specs/descriptor.md`). |
-| `descriptor_hash` | str | Its hash, equal to `descriptor.meta.hash`. |
+| `descriptor` | map | The model descriptor of the loaded model (`specs/descriptor.md`), with `meta.hash`. |
+| `descriptor_hash` | str | Its hash. The client computes the hash by `specs/descriptor.md` section 5 and requires both this field and `descriptor.meta.hash` to equal it. |
 | `engine` | `{"name": str, "commit": str}` | Engine build. |
 | `sites` | [str] | Sites this engine can read and write (section 6). |
 | `ops` | [str] | Ops this engine accepts, from `hello`, `read`, `write`, `generate`, `cancel`, `ack`. |
@@ -248,7 +249,7 @@ The engine listens on localhost only. `limits.max_capture_bytes` bounds tensor p
 
 ## 8. Handshake check
 
-The client compares `hello`'s `descriptor` with the pack's descriptor by the comparison rule of `specs/descriptor.md`, after checking that `descriptor_hash` matches the descriptor received.
+The client compares `hello`'s `descriptor` with the pack's descriptor by the comparison rule of `specs/descriptor.md`, after computing the received descriptor's hash (`specs/descriptor.md` section 5) and requiring both `descriptor_hash` and `descriptor.meta.hash` to equal it.
 
 | Comparison | Effect |
 |---|---|
@@ -265,7 +266,7 @@ A `.nxr` file holds engine exchanges for replay without a GPU.
 | Magic | `4E 58 52 31` (`NXR1`) |
 | Record, repeated to the end of the file | `u8` direction, `u32` little-endian length, that many bytes of one message |
 
-Direction 0 is a request; 1 is a response or event. Requests appear in the order sent, each followed by its responses and events. A reader rejects a wrong magic, any other direction and a truncated record. `ack` requests are not recorded.
+Direction 0 is a request; 1 is a response or event. Requests appear in the order sent. Responses and events follow the request they answer, in arrival order, and may interleave with later requests; `id` says which request each belongs to. A reader rejects a wrong magic, any other direction and a truncated record. `ack` and `cancel` requests, and responses to `cancel`, are not recorded.
 
 A recorder that wants byte-stable files writes the keys of every map in sorted order.
 
@@ -273,7 +274,7 @@ A recorder that wants byte-stable files writes the keys of every map in sorted o
 
 On a request, the recorded engine finds the next unconsumed recorded request equal to it after removing `id` from both, answers with that request's recorded responses, `id` rewritten to the live request's `id`, and marks it consumed. With no match it answers `{"ok": false, "error": {"code": "not_recorded", ...}}` in the normal envelope.
 
-Equality: maps have the same key set, in any order, with equal values; arrays are equal element by element; integers compare by value whatever their wire width; a float never equals an integer; an absent key never equals a `nil` one.
+Equality: maps have the same key set, in any order, with equal values; arrays are equal element by element; integers compare by value whatever their wire width; floats compare by value after widening to float64; a float never equals an integer; an absent key never equals a `nil` one.
 
 A recorded engine drops `ack`, and answers `cancel` with `{}` without matching it.
 

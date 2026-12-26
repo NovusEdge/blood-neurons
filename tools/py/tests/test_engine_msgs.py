@@ -95,6 +95,8 @@ def test_each_op_validates_and_rejects_missing_or_unknown_fields(op):
     request("read", selector={**PINNED_READ["selector"], "layer": [1]}),
     request("read", selector={**PINNED_READ["selector"], "positions": "first"}),
     request("read", site="mlp_pre"),
+    request("read", site="resid_pre", reducer={"kind": "max"},
+            selector={**PINNED_READ["selector"], "groups": [0]}),
     request("write", mode="scale"),
     request("write", mode="add"),
     request("generate", interventions=[{**INTERVENTION, "op": "set"}]),

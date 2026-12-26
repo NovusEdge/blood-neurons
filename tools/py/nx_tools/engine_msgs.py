@@ -111,6 +111,8 @@ def _check_selector(selector, site):
             _need_uints(selector[k], f"selector.{k}")
     if selector["neurons"] is not None and site != NEURON_SITE:
         raise ValueError(f"selector.neurons: only site {NEURON_SITE} has neuron ids")
+    if selector["groups"] is not None and site not in (NEURON_SITE, "router_logits"):
+        raise ValueError(f"selector.groups: must be nil for site {site}")
     if selector["positions"] not in ("all", "last"):
         _need_uints(selector["positions"], "selector.positions")
 
