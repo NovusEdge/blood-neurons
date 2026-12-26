@@ -1,0 +1,199 @@
+namespace nx.render
+
+pub fn render(mut f: Frame, cam: Camera, pts: Points, lines: [Line]) {
+    render_bands(mut f, cam, pts, lines, DEFAULT_BANDS)
+}
+
+/// `render` with a chosen band count. The image is the same for every count; bands shorter
+/// than 8 rows are merged.
+pub fn render_bands(mut f: Frame, cam: Camera, pts: Points, lines: [Line], bands: u32) {
+    let view = View.new(cam, f.w, f.h)
+    project(mut f, view, pts)
+
+    let height = f.h.to_u64()
+    let wanted = std.num.max(bands, 1u32).to_u64()
+    let band_rows = std.num.max((height + wanted - 1) / wanted, MIN_BAND_ROWS)
+    let band_count = (height + band_rows - 1) / band_rows
+    bin(mut f, pts, band_rows, band_count)
+
+    let sums = f.acc.view_of_mut()
+    sums.fill(0u32)
+    let width = f.w.to_u64()
+    for band in 0..band_count {
+        let first_row = band * band_rows
+        let end_row = std.num.min(first_row + band_rows, height)
+        let ids = f.band_points.view_of()[f.band_start[band]..f.band_start[band + 1]]
+        splat_band(
+            mut f.acc[first_row * width * 3..end_row * width * 3],
+            width,
+            first_row,
+            ids,
+            f.screen_x.view_of(),
+            f.screen_y.view_of(),
+            pts,
+            f.kernels.view_of(),
+        )
+    }
+    for line in lines { draw_line(mut f, view, line) }
+    tonemap(mut f)
+}
+
+fn project(mut f: Frame, view: View, pts: Points) {
+    let n = pts.pos.len()
+    f.reserve_points(n)
+    let width = f.w.to_f32()
+    let height = f.h.to_f32()
+    for i in 0..n {
+        f.depth[i] = -1.0
+        let c = view.to_camera(pts.pos[i])
+        if !(c.z >= NEAR) { continue }
+        let (px, py) = view.to_screen(c)
+        let radius = kernel_radius(pts.size[i])
+        // Positive tests, so that NaN is culled. The margin also keeps the integer
+        // conversion below in range.
+        let margin = radius.to_f32() + 1.0
+        if !(px > -margin && px < width + margin && py > -margin && py < height + margin) {
+            continue
+        }
+        // Quarter pixels, measured from the centre of pixel 0.
+        let x = std.f32.floor((px - 0.5) * 4.0 + 0.5).to_i32()
+        let y = std.f32.floor((py - 0.5) * 4.0 + 0.5).to_i32()
+        let column = x >> 2
+        let row = y >> 2
+        if column + radius < 0 || column - radius >= f.w.to_i32() { continue }
+        if row + radius < 0 || row - radius >= f.h.to_i32() { continue }
+        f.screen_x[i] = x
+        f.screen_y[i] = y
+        f.depth[i] = c.z
+    }
+    f.projected = n
+}
+
+// The first and last band that a visible point's kernel touches.
+fn band_span(f: Frame, i: u64, size: u8, band_rows: u64) -> (u64, u64) {
+    let row = f.screen_y[i] >> 2
+    let radius = kernel_radius(size)
+    let top = std.num.max(row - radius, 0i32).to_u64()
+    let bottom = std.num.min(row + radius, f.h.to_i32() - 1).to_u64()
+    (top / band_rows, bottom / band_rows)
+}
+
+// Counting sort of the visible points into bands: band b owns
+// band_points[band_start[b]..band_start[b + 1]].
+fn bin(mut f: Frame, pts: Points, band_rows: u64, band_count: u64) {
+    let starts = f.band_start.view_of_mut()
+    starts.fill(0u64)
+    for i in 0..f.projected {
+        if f.depth[i] < 0.0 { continue }
+        let (first, last) = band_span(f, i, pts.size[i], band_rows)
+        for band in first..=last { f.band_start[band] = f.band_start[band] + 1 }
+    }
+    let total = 0u64
+    for band in 0..band_count {
+        total = total + f.band_start[band]
+        f.band_start[band] = total
+    }
+    f.band_start[band_count] = total
+    // Each entry holds its band's end; filling backwards turns it into the start.
+    let i = f.projected
+    while i > 0 {
+        i = i - 1
+        if f.depth[i] < 0.0 { continue }
+        let (first, last) = band_span(f, i, pts.size[i], band_rows)
+        for band in first..=last {
+            f.band_start[band] = f.band_start[band] - 1
+            f.band_points[f.band_start[band]] = i.to_u32()
+        }
+    }
+}
+
+// Writes only the rows of `rows`, which start at image row `first_row`, so that bands can
+// later run in parallel.
+fn splat_band(
+    mut rows: [u32],
+    width: u64,
+    first_row: u64,
+    ids: [u32],
+    screen_x: [i32],
+    screen_y: [i32],
+    pts: Points,
+    kernels: [u32],
+) {
+    let end_row = first_row + rows.len() / (width * 3)
+    for id in ids {
+        let i = id.to_u64()
+        let x = screen_x[i]
+        let y = screen_y[i]
+        let radius = kernel_radius(pts.size[i])
+        let side = (2 * radius + 1).to_u64()
+        let variant = ((y & 3) * 4 + (x & 3)).to_u64()
+        let kernel = kernel_offset(pts.size[i]) + variant * side * side
+        let left = (x >> 2) - radius
+        let top = (y >> 2) - radius
+        let color = pts.color[i]
+        let r = color.r.to_u32()
+        let g = color.g.to_u32()
+        let b = color.b.to_u32()
+        // Clip the tap ranges once, not per tap: this loop is most of the frame time.
+        let side_i = side.to_i32()
+        let first_tap_x = std.num.max(-left, 0i32)
+        let end_tap_x = std.num.min(width.to_i32() - left, side_i)
+        let first_tap_y = std.num.max(first_row.to_i32() - top, 0i32)
+        let end_tap_y = std.num.min(end_row.to_i32() - top, side_i)
+        if end_tap_x <= first_tap_x || end_tap_y <= first_tap_y { continue }
+        let taps = (end_tap_x - first_tap_x).to_u64()
+        for tap_y in first_tap_y.to_u64()..end_tap_y.to_u64() {
+            let row = (top + tap_y.to_i32()).to_u64() - first_row
+            let at = (row * width + (left + first_tap_x).to_u64()) * 3
+            let from = kernel + tap_y * side + first_tap_x.to_u64()
+            add_taps(mut rows[at..at + taps * 3], kernels[from..from + taps], r, g, b)
+        }
+    }
+}
+
+// One kernel row: `sums` holds three channels per weight.
+fn add_taps(mut sums: [u32], weights: [u32], r: u32, g: u32, b: u32) {
+    for tap in 0..weights.len() {
+        let weight = weights[tap]
+        sums[tap * 3] = sums[tap * 3] + scale_255(r, weight)
+        sums[tap * 3 + 1] = sums[tap * 3 + 1] + scale_255(g, weight)
+        sums[tap * 3 + 2] = sums[tap * 3 + 2] + scale_255(b, weight)
+    }
+}
+
+// value * weight / 255, rounded.
+fn scale_255(value: u32, weight: u32) -> u32 { (value * weight + 127) / 255 }
+
+fn kernel_radius(size: u8) -> i32 { std.num.min(size, 2u8).to_i32() + 1 }
+
+// Where a size class starts in the table: 16 variants of 9, 25 and 49 taps.
+fn kernel_offset(size: u8) -> u64 {
+    match std.num.min(size, 2u8) {
+        0u8 => 0u64,
+        1u8 => 144u64,
+        _ => 544u64,
+    }
+}
+
+// Gaussian weights 0..255 with sigma = radius / 2, one variant per quarter-pixel offset
+// (oy * 4 + ox), each row-major.
+fn kernel_table() -> Vec<u32> {
+    let table: Vec<u32> = Vec.with_capacity(1328u64)
+    for radius in 1..=3i32 {
+        let sigma = radius.to_f32() * 0.5
+        let side = 2 * radius + 1
+        for variant in 0..16i32 {
+            let offset_x = (variant % 4).to_f32() * 0.25
+            let offset_y = (variant / 4).to_f32() * 0.25
+            for tap_y in 0..side {
+                for tap_x in 0..side {
+                    let dx = (tap_x - radius).to_f32() - offset_x
+                    let dy = (tap_y - radius).to_f32() - offset_y
+                    let w = std.f32.exp(-(dx * dx + dy * dy) / (2.0 * sigma * sigma))
+                    table.push(std.f32.round(255.0 * w).to_u32())
+                }
+            }
+        }
+    }
+    table
+}

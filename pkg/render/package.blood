@@ -1,0 +1,6 @@
+Package {
+    name: "nx.render",
+    caps: [],
+    deps: [Dep { name: "nx.formats" }],
+    test_deps: [Dep { name: "verify", source: .Blood }],
+}

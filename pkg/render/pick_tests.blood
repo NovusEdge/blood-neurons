@@ -1,0 +1,58 @@
+namespace nx.render
+
+fn oracle(f: Frame, n: u64, x: f32, y: f32, radius: f32) -> Option<u32> {
+    let found: Vec<(f32, f32, u32)> = []
+    for i in 0..n {
+        let .Some(s) = f.screen_of(i) else { continue }
+        let distance = (s.0 - x) * (s.0 - x) + (s.1 - y) * (s.1 - y)
+        if distance <= radius * radius { found.push((distance, s.2, i.to_u32())) }
+    }
+    found.sort_by { (a: (f32, f32, u32), b: (f32, f32, u32)) -> std.Ordering =>
+        if a.0 < b.0 { .Less }
+        else if a.0 > b.0 { .Greater }
+        else if a.1 < b.1 { .Less }
+        else if a.1 > b.1 { .Greater }
+        else { a.2.cmp(b.2) }
+    }
+    if found.is_empty() { .None } else { .Some(found[0u64].2) }
+}
+
+test "pick matches a brute-force scan" (seed: u64, mut t: std.Tape) {
+    let pts = cloud(600u64, seed)
+    let f = frame(160u32, 90u32)
+    render(mut f, cam(), pts, [])
+    for _ in 0..50u64 {
+        let x = t.pick(160u64).to_f32()
+        let y = t.pick(90u64).to_f32()
+        assert pick(f, pts, x, y, 8.0) == oracle(f, pts.pos.len(), x, y, 8.0)
+    }
+}
+
+test "points on one view ray pick the nearer one in either order" {
+    let near = Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    let far = Vec3 { x: 0.0, y: 0.0, z: -1.0 }
+    let white = Rgb { r: 255u8, g: 255u8, b: 255u8 }
+    let f = frame(64u32, 64u32)
+    let a = Points {}
+    a.push(far, white, 0u8)
+    a.push(near, white, 0u8)
+    render(mut f, front(), a, [])
+    assert pick(f, a, 32.0, 32.0, 8.0) == .Some(1u32)
+    let b = Points {}
+    b.push(near, white, 0u8)
+    b.push(far, white, 0u8)
+    render(mut f, front(), b, [])
+    assert pick(f, b, 32.0, 32.0, 8.0) == .Some(0u32)
+}
+
+test "pick finds nothing on an empty frame or after a resize" {
+    let f = frame(64u32, 64u32)
+    let none = Points {}
+    render(mut f, front(), none, [])
+    assert pick(f, none, 32.0, 32.0, 8.0) == .None
+    let one = Points {}
+    one.push(Vec3 { x: 0.0, y: 0.0, z: 0.0 }, Rgb { r: 1u8, g: 1u8, b: 1u8 }, 0u8)
+    render(mut f, front(), one, [])
+    let _ = f.resize(128u32, 128u32)
+    assert pick(f, one, 32.0, 32.0, 8.0) == .None
+}

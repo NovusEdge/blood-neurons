@@ -1,0 +1,30 @@
+namespace nx.render
+
+/// Where the last `render` put point `i`: pixel x, pixel y and depth. None when the point
+/// was culled.
+pub fn Frame.screen_of(f: Frame, i: u64) -> Option<(f32, f32, f32)> {
+    if i >= f.projected || f.depth[i] < 0.0 { return .None }
+    let x = f.screen_x[i].to_f32() * 0.25 + 0.5
+    let y = f.screen_y[i].to_f32() * 0.25 + 0.5
+    .Some((x, y, f.depth[i]))
+}
+
+/// The index of the visible point nearest to (x, y) within `radius_px`; equal distances go to
+/// the nearer depth, then the lower index. `pts` must be the points of the last `render`.
+pub fn pick(f: Frame, pts: Points, x: f32, y: f32, radius_px: f32) -> Option<u32> {
+    let best: Option<u32> = .None
+    let best_distance = radius_px * radius_px
+    let best_depth = std.f32.INFINITY
+    for i in 0..std.num.min(pts.pos.len(), f.projected) {
+        let .Some(s) = f.screen_of(i) else { continue }
+        let dx = s.0 - x
+        let dy = s.1 - y
+        let distance = dx * dx + dy * dy
+        if distance < best_distance || (distance == best_distance && s.2 < best_depth) {
+            best = .Some(i.to_u32())
+            best_distance = distance
+            best_depth = s.2
+        }
+    }
+    best
+}
