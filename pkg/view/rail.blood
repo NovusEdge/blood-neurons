@@ -1,0 +1,188 @@
+namespace nx.view
+
+// The tool rail on the map's left edge and the settings flyout beside it. Both float over the map,
+// so both have to swallow the pointer. After https://designme.dev/components/tool-rail (MIT).
+
+const RAIL_INSET: f32 = 8.0
+const RAIL_W: f32 = 40.0
+/// Four buttons, two separators of 9 points and 4 points of padding at each end.
+const RAIL_H: f32 = 154.0
+const TOOL: f32 = 32.0
+const ICON: f32 = 20.0
+/// What the rail takes from the map's left edge, gaps included.
+const RAIL_SPACE: f32 = RAIL_INSET + RAIL_W + RAIL_INSET
+const FLYOUT_MARGIN: f32 = 8.0
+
+const ACCENT_RGB: u32 = 0x60a5fau32
+
+priv fn draw_rail(u: UiState, area: ui.Rect, mut v: ui.View<ViewMsg>) {
+    let pill = floating_style(mut v, 0x27272au32, RAIL_W / 2.0, 4.0)
+    // The hovered tool's name and how far below the rail's top its button starts.
+    let tip: Option<(str, f32)> = .None
+    v.col("rail_at", ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: left_inset(RAIL_INSET) }, |mut v| {
+        v.col("rail", ui.Box { w: .Fixed { pt: RAIL_W }, align: .Center, style: pill }, |mut v| {
+            if rail_tool(mut v, "orbit", "Orbit", .Some(!u.pan_mode), .PickDrag { pan: false }, orbit_icon) {
+                tip = .Some(("Orbit  O", 4.0))
+            }
+            if rail_tool(mut v, "pan", "Pan", .Some(u.pan_mode), .PickDrag { pan: true }, pan_icon) {
+                tip = .Some(("Pan  H", 36.0))
+            }
+            separator(mut v, "after_modes")
+            if rail_tool(mut v, "recentre", "Recentre", .None, .Recentre, recentre_icon) {
+                tip = .Some(("Recentre  F", 77.0))
+            }
+            separator(mut v, "after_recentre")
+            // With the flyout open the pointer is still here after the click, and the tip would
+            // cover the controls it just opened.
+            if rail_tool(mut v, "settings", "Settings", .Some(u.settings), .ToggleSettings, settings_icon) && !u.settings {
+                tip = .Some(("Settings", 118.0))
+            }
+        })
+        swallow_pointer(mut v)
+    })
+    if tip is .Some(found) {
+        let (text, below) = found
+        draw_rail_tip(text, std.f32.max((area.h - RAIL_H) / 2.0, 0.0) + below, mut v)
+    }
+}
+
+/// One 32 point button. `selected` is `.None` for an action, which never shows as picked. Returns
+/// true while the pointer is over it.
+priv fn rail_tool(
+    mut v: ui.View<ViewMsg>,
+    key: str,
+    name: str,
+    selected: Option<bool>,
+    move msg: ViewMsg,
+    icon: fn(mut ui.canvas.Ctx, ui.canvas.StrokeStyle),
+) -> bool {
+    let hovered = v.hover_within(v.scope_id().child(key))
+    let on = selected is .Some(true)
+    let theme = ui.Theme.dark()
+    let accent = ui.Color.from_rgb(ACCENT_RGB, 1.0)
+    let fill = if on { ui.Color.from_rgb(ACCENT_RGB, 0.12) } else { ui.Color.clear() }
+    let white = 0xffffffu32
+    let hover_fill = if on { ui.Color.from_rgb(ACCENT_RGB, 0.18) } else { ui.Color.from_rgb(white, 0.06) }
+    let press_fill = if on { ui.Color.from_rgb(ACCENT_RGB, 0.26) } else { ui.Color.from_rgb(white, 0.12) }
+    // The label is only the button's accessible name; the icon is drawn over it.
+    let hit = v.style(ui.Style {
+        radius: TOOL / 2.0,
+        bg: .Some(fill),
+        hover_bg: .Some(hover_fill),
+        pressed_bg: .Some(press_fill),
+        color: .Some(ui.Color.clear()),
+    })
+    let ink = if on { accent } else if hovered { theme.text } else { theme.muted }
+    let stroke = ui.canvas.StrokeStyle { width: 1.5, ink }
+    v.col(key, ui.Box.fixed(TOOL, TOOL), |mut v| {
+        v.zstack_box(ui.Box.fixed(TOOL, TOOL), |mut v| {
+            v.button_box("hit", name, .Fixed { pt: TOOL }, .Fixed { pt: TOOL }, hit, msg)
+            if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+            v.col("icon_at", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+                v.canvas("icon", ui.Size { w: ICON, h: ICON }, |mut c: ui.canvas.Ctx, _t: ui.Time| {
+                    icon(mut c, stroke)
+                })
+            })
+        })
+    })
+    hovered
+}
+
+priv fn separator(mut v: ui.View<ViewMsg>, key: str) {
+    let line = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x52525bu32, 1.0)) })
+    v.col(key, ui.Box { w: .Hug, pad: ui.Insets.xy(0.0, 4.0) }, |mut v| {
+        v.col("line", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 1.0 }, style: line }, |mut _v| {})
+    })
+}
+
+/// To the right of the rail, level with its button.
+priv fn draw_rail_tip(text: str, top: f32, mut v: ui.View<ViewMsg>) {
+    let tip = floating_style(mut v, 0x27272au32, 6.0, 6.0)
+    let at = ui.Insets { left: RAIL_SPACE, top: top + 2.0, right: 0.0, bottom: 0.0 }
+    v.col("rail_tip_at", ui.Box { w: .Fill, h: .Fill, pad: at }, |mut v| {
+        v.col("rail_tip", ui.Box { w: .Hug, style: tip }, |mut v| { v.label(text) })
+    })
+}
+
+priv fn draw_flyout(s: nx.app.State, area: ui.Rect, mut v: ui.View<ViewMsg>) {
+    let frame = floating_style(mut v, 0x18181bu32, 12.0, 4.0)
+    let at = left_inset(RAIL_SPACE)
+    v.col("flyout_at", ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: at }, |mut v| {
+        v.col("flyout", ui.Box { w: .Hug, style: frame }, |mut v| {
+            draw_settings(s, std.f32.max(area.h - 2.0 * FLYOUT_MARGIN, 1.0), mut v)
+        })
+        swallow_pointer(mut v)
+    })
+}
+
+/// Keeps presses, moves and wheel steps on the node just closed from reaching the map under it.
+/// Buttons, sliders and the scrolled list inside keep their own handling.
+priv fn swallow_pointer(mut v: ui.View<ViewMsg>) {
+    v.on_input(|move e| {
+        match e.kind {
+            .Down { .. } | .Move | .Up { .. } | .Wheel { .. } => ui.Reply<ViewMsg>.Take,
+            _ => ui.Reply<ViewMsg>.Pass,
+        }
+    })
+}
+
+priv fn floating_style(mut v: ui.View<ViewMsg>, rgb: u32, radius: f32, pad: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(rgb, 1.0)),
+        border: .Some(ui.Color.from_rgb(0x3f3f46u32, 1.0)),
+        border_w: 1.0,
+        radius,
+        pad: ui.Insets.all(pad),
+        shadow_blur: 16.0,
+        shadow_dy: 4.0,
+        shadow_alpha: 0.45,
+    })
+}
+
+priv fn left_inset(left: f32) -> ui.Insets { ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }
+
+// The icons, in a 20 point box.
+
+priv fn line(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, st: ui.canvas.StrokeStyle) {
+    c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), st)
+}
+
+/// A circle arrow round a dot.
+priv fn orbit_icon(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    // Angles grow clockwise on screen, so the gap and the arrow head are at the upper right.
+    c.arc(ui.canvas.Pt.new(10.0, 10.0), 7.0, 0.0, 5.3, st)
+    line(mut c, 13.9, 4.2, 14.4, 7.9, st)
+    line(mut c, 13.9, 4.2, 10.4, 3.0, st)
+    c.arc(ui.canvas.Pt.new(10.0, 10.0), 1.2, 0.0, 6.2832, st)
+}
+
+/// Four arrows from the centre.
+priv fn pan_icon(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    line(mut c, 10.0, 2.5, 10.0, 17.5, st)
+    line(mut c, 2.5, 10.0, 17.5, 10.0, st)
+    // Each tip, and the way back from it towards the centre.
+    let tips: [(f32, f32, f32, f32); 4] = [(10.0, 2.5, 0.0, 1.0), (10.0, 17.5, 0.0, -1.0), (2.5, 10.0, 1.0, 0.0), (17.5, 10.0, -1.0, 0.0)]
+    for (x, y, dx, dy) in tips {
+        line(mut c, x, y, x + 2.5 * (dx + dy), y + 2.5 * (dy + dx), st)
+        line(mut c, x, y, x + 2.5 * (dx - dy), y + 2.5 * (dy - dx), st)
+    }
+}
+
+/// A crosshair.
+priv fn recentre_icon(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    c.arc(ui.canvas.Pt.new(10.0, 10.0), 5.5, 0.0, 6.2832, st)
+    line(mut c, 10.0, 1.5, 10.0, 6.0, st)
+    line(mut c, 10.0, 14.0, 10.0, 18.5, st)
+    line(mut c, 1.5, 10.0, 6.0, 10.0, st)
+    line(mut c, 14.0, 10.0, 18.5, 10.0, st)
+}
+
+/// Two sliders.
+priv fn settings_icon(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    let rows: [(f32, f32); 2] = [(6.0, 13.0), (14.0, 7.0)]
+    for (y, knob) in rows {
+        line(mut c, 2.5, y, knob - 2.5, y, st)
+        line(mut c, knob + 2.5, y, 17.5, y, st)
+        c.arc(ui.canvas.Pt.new(knob, y), 2.5, 0.0, 6.2832, st)
+    }
+}
