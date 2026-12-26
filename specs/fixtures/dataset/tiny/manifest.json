@@ -1,0 +1,245 @@
+{
+  "descriptor_hash": "e5bebe93ea242bffe805cdd5df9bde3042f6d3f8f9d8b74c91385a0ba2650c3e",
+  "enums": {},
+  "params": {
+    "link_window": 1
+  },
+  "schema": "nx.dataset/1",
+  "shards": [
+    {
+      "group": 0,
+      "layer": 0,
+      "path": "tables/lenses.arrow",
+      "provenance": {
+        "conformance": null,
+        "descriptor_hash": "e5bebe93ea242bffe805cdd5df9bde3042f6d3f8f9d8b74c91385a0ba2650c3e",
+        "design": "tiny-formulas",
+        "dtype": "f32",
+        "engine": null,
+        "producer": "nx-tiny@1",
+        "prompt_set_hash": null,
+        "schema": "nx.dataset/1",
+        "seeds": null
+      },
+      "rows": 2,
+      "sha256": "0a814f17674c1a613e73231fa7a25ac4d0d5710235de763152f90dc994babf22",
+      "table": "lenses"
+    },
+    {
+      "group": 0,
+      "layer": 0,
+      "path": "tables/vocab.arrow",
+      "provenance": {
+        "conformance": null,
+        "descriptor_hash": "e5bebe93ea242bffe805cdd5df9bde3042f6d3f8f9d8b74c91385a0ba2650c3e",
+        "design": "tiny-formulas",
+        "dtype": "f32",
+        "engine": null,
+        "producer": "nx-tiny@1",
+        "prompt_set_hash": null,
+        "schema": "nx.dataset/1",
+        "seeds": null
+      },
+      "rows": 32,
+      "sha256": "c2e6089732a715f95d83789f9256f28da74e7b573a87ac3730d43a3a5cead11c",
+      "table": "vocab"
+    },
+    {
+      "group": 0,
+      "layer": 0,
+      "path": "tables/neurons/L00.arrow",
+      "provenance": {
+        "conformance": null,
+        "descriptor_hash": "e5bebe93ea242bffe805cdd5df9bde3042f6d3f8f9d8b74c91385a0ba2650c3e",
+        "design": "tiny-formulas",
+        "dtype": "f32",
+        "engine": null,
+        "producer": "nx-tiny@1",
+        "prompt_set_hash": null,
+        "schema": "nx.dataset/1",
+        "seeds": null
+      },
+      "rows": 8,
+      "sha256": "3e96a9559f36ae708063a10516ac3080169c9719f12c2ebdb65c20339b1f183f",
+      "table": "neurons"
+    },
+    {
+      "group": 0,
+      "layer": 0,
+      "path": "arrays/layout/L00.safetensors",
+      "provenance": {
+        "conformance": null,
+        "descriptor_hash": "e5bebe93ea242bffe805cdd5df9bde3042f6d3f8f9d8b74c91385a0ba2650c3e",
+        "design": "tiny-formulas",
+        "dtype": "f32",
+        "engine": null,
+        "producer": "nx-tiny@1",
+        "prompt_set_hash": null,
+        "schema": "nx.dataset/1",
+        "seeds": null
+      },
+      "rows": 8,
+      "sha256": "eb2de11ce4e667468d2f8a068d6787935d42a993865be43c3557bc7c46ef27eb",
+      "table": "layout"
+    },
+    {
+      "group": 0,
+      "layer": 0,
+      "path": "tables/lens/L00.arrow",
+      "provenance": {
+        "conformance": null,
+        "descriptor_hash": "e5bebe93ea242bffe805cdd5df9bde3042f6d3f8f9d8b74c91385a0ba2650c3e",
+        "design": "tiny-formulas",
+        "dtype": "f32",
+        "engine": null,
+        "producer": "nx-tiny@1",
+        "prompt_set_hash": null,
+        "schema": "nx.dataset/1",
+        "seeds": null
+      },
+      "rows": 80,
+      "sha256": "ea60b2511f4891b29444947a8c3236118641ff9bfef39f05a99fc6c8c8fa57e2",
+      "table": "lens"
+    },
+    {
+      "group": 0,
+      "layer": 0,
+      "path": "tables/links/L00.arrow",
+      "provenance": {
+        "conformance": null,
+        "descriptor_hash": "e5bebe93ea242bffe805cdd5df9bde3042f6d3f8f9d8b74c91385a0ba2650c3e",
+        "design": "tiny-formulas",
+        "dtype": "f32",
+        "engine": null,
+        "producer": "nx-tiny@1",
+        "prompt_set_hash": null,
+        "schema": "nx.dataset/1",
+        "seeds": null
+      },
+      "rows": 16,
+      "sha256": "32b931140fec3fe3b212f1b904c8be172dae15a26532b091de4c1781810179ca",
+      "table": "links"
+    },
+    {
+      "group": 0,
+      "layer": 0,
+      "path": "tables/stats/L00.arrow",
+      "provenance": {
+        "conformance": null,
+        "descriptor_hash": "e5bebe93ea242bffe805cdd5df9bde3042f6d3f8f9d8b74c91385a0ba2650c3e",
+        "design": "tiny-formulas",
+        "dtype": "f32",
+        "engine": null,
+        "producer": "nx-tiny@1",
+        "prompt_set_hash": null,
+        "schema": "nx.dataset/1",
+        "seeds": null
+      },
+      "rows": 32,
+      "sha256": "b9e3975fd5ffc29bd01d0a5f9331d68b3e603ec8714a6bfc0f670fc1a7fde62c",
+      "table": "stats"
+    },
+    {
+      "group": 0,
+      "layer": 1,
+      "path": "tables/neurons/L01.arrow",
+      "provenance": {
+        "conformance": null,
+        "descriptor_hash": "e5bebe93ea242bffe805cdd5df9bde3042f6d3f8f9d8b74c91385a0ba2650c3e",
+        "design": "tiny-formulas",
+        "dtype": "f32",
+        "engine": null,
+        "producer": "nx-tiny@1",
+        "prompt_set_hash": null,
+        "schema": "nx.dataset/1",
+        "seeds": null
+      },
+      "rows": 8,
+      "sha256": "59c7edb10f50d617a19df92ccee2e9ce8ada78f578a792c1a44cf1aee79921a6",
+      "table": "neurons"
+    },
+    {
+      "group": 0,
+      "layer": 1,
+      "path": "arrays/layout/L01.safetensors",
+      "provenance": {
+        "conformance": null,
+        "descriptor_hash": "e5bebe93ea242bffe805cdd5df9bde3042f6d3f8f9d8b74c91385a0ba2650c3e",
+        "design": "tiny-formulas",
+        "dtype": "f32",
+        "engine": null,
+        "producer": "nx-tiny@1",
+        "prompt_set_hash": null,
+        "schema": "nx.dataset/1",
+        "seeds": null
+      },
+      "rows": 8,
+      "sha256": "eb2de11ce4e667468d2f8a068d6787935d42a993865be43c3557bc7c46ef27eb",
+      "table": "layout"
+    },
+    {
+      "group": 0,
+      "layer": 1,
+      "path": "tables/lens/L01.arrow",
+      "provenance": {
+        "conformance": null,
+        "descriptor_hash": "e5bebe93ea242bffe805cdd5df9bde3042f6d3f8f9d8b74c91385a0ba2650c3e",
+        "design": "tiny-formulas",
+        "dtype": "f32",
+        "engine": null,
+        "producer": "nx-tiny@1",
+        "prompt_set_hash": null,
+        "schema": "nx.dataset/1",
+        "seeds": null
+      },
+      "rows": 80,
+      "sha256": "34cff530da7366bf4dd5d0e33ca7f05b0dfce3096081385895674884983ca464",
+      "table": "lens"
+    },
+    {
+      "group": 0,
+      "layer": 1,
+      "path": "tables/links/L01.arrow",
+      "provenance": {
+        "conformance": null,
+        "descriptor_hash": "e5bebe93ea242bffe805cdd5df9bde3042f6d3f8f9d8b74c91385a0ba2650c3e",
+        "design": "tiny-formulas",
+        "dtype": "f32",
+        "engine": null,
+        "producer": "nx-tiny@1",
+        "prompt_set_hash": null,
+        "schema": "nx.dataset/1",
+        "seeds": null
+      },
+      "rows": 0,
+      "sha256": "e3b7aec0aec1ab52318dbc961c3cac00eec280848879a83870aa1064e697f07b",
+      "table": "links"
+    },
+    {
+      "group": 0,
+      "layer": 1,
+      "path": "tables/stats/L01.arrow",
+      "provenance": {
+        "conformance": null,
+        "descriptor_hash": "e5bebe93ea242bffe805cdd5df9bde3042f6d3f8f9d8b74c91385a0ba2650c3e",
+        "design": "tiny-formulas",
+        "dtype": "f32",
+        "engine": null,
+        "producer": "nx-tiny@1",
+        "prompt_set_hash": null,
+        "schema": "nx.dataset/1",
+        "seeds": null
+      },
+      "rows": 32,
+      "sha256": "6dbfa88f1fc3030499045552616ef5a369b13293c1dce86a803f8f31643ac695",
+      "table": "stats"
+    }
+  ],
+  "sources": [
+    {
+      "licence": "apache-2.0",
+      "name": "nx-tiny",
+      "revision": "1"
+    }
+  ]
+}
