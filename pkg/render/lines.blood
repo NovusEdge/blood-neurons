@@ -1,0 +1,96 @@
+namespace nx.render
+
+// Lines are drawn in 1/256 pixel units, measured from the centre of pixel 0.
+const ONE: i64 = 256i64
+
+fn draw_line(mut f: Frame, view: View, line: Line) {
+    let a = view.to_camera(line.a)
+    let b = view.to_camera(line.b)
+    if !(a.z >= NEAR) && !(b.z >= NEAR) { return }
+    let (ax, ay) = view.to_screen(clip_near(a, b))
+    let (bx, by) = view.to_screen(clip_near(b, a))
+    let .Some(s) = clip_to_frame(ax, ay, bx, by, f.w.to_f32(), f.h.to_f32()) else { return }
+    let x0 = to_fixed(s.0)
+    let y0 = to_fixed(s.1)
+    let x1 = to_fixed(s.2)
+    let y1 = to_fixed(s.3)
+    let steep = std.num.max(y1 - y0, y0 - y1) > std.num.max(x1 - x0, x0 - x1)
+    if steep {
+        wu(mut f, y0, x0, y1, x1, steep, line.color)
+    } else {
+        wu(mut f, x0, y0, x1, y1, steep, line.color)
+    }
+}
+
+// Moves `p` along the segment to the near plane when it lies behind it.
+fn clip_near(p: Vec3, other: Vec3) -> Vec3 {
+    if p.z >= NEAR { return p }
+    let t = (NEAR - p.z) / (other.z - p.z)
+    Vec3 { x: p.x + (other.x - p.x) * t, y: p.y + (other.y - p.y) * t, z: NEAR }
+}
+
+// Liang-Barsky against the frame plus one pixel. An endpoint near the eye projects millions
+// of pixels away, so the walk has to be bounded before it starts.
+fn clip_to_frame(
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    width: f32,
+    height: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    let dx = bx - ax
+    let dy = by - ay
+    let enter = 0.0f32
+    let leave = 1.0f32
+    let edges = [(-dx, ax + 1.0), (dx, width + 1.0 - ax), (-dy, ay + 1.0), (dy, height + 1.0 - ay)]
+    for edge in edges {
+        let (p, q) = edge
+        if p == 0.0 {
+            if q < 0.0 { return .None }
+        } else if p < 0.0 {
+            enter = std.f32.max(enter, q / p)
+        } else {
+            leave = std.f32.min(leave, q / p)
+        }
+    }
+    if !(enter <= leave) { return .None }
+    .Some((ax + dx * enter, ay + dy * enter, ax + dx * leave, ay + dy * leave))
+}
+
+fn to_fixed(pixel: f32) -> i64 { std.f32.floor((pixel - 0.5) * 256.0 + 0.5).to_i64() }
+
+// Xiaolin Wu: one step per pixel along the major axis, the colour split between the two
+// nearest pixels on the minor axis. `steep` means major is y.
+fn wu(
+    mut f: Frame,
+    major0: i64,
+    minor0: i64,
+    major1: i64,
+    minor1: i64,
+    steep: bool,
+    color: Rgb,
+) {
+    let run = major1 - major0
+    let rise = minor1 - minor0
+    let first = (std.num.min(major0, major1) + ONE / 2) >> 8
+    let last = (std.num.max(major0, major1) + ONE / 2) >> 8
+    for step in first..=last {
+        let minor = if run == 0 { minor0 } else { minor0 + rise * (step * ONE - major0) / run }
+        let pixel = minor >> 8
+        let far = (minor & 255).to_u32()
+        add_pixel(mut f, steep, step, pixel, color, 256 - far)
+        add_pixel(mut f, steep, step, pixel + 1, color, far)
+    }
+}
+
+// `weight` is 0..256.
+fn add_pixel(mut f: Frame, steep: bool, major: i64, minor: i64, color: Rgb, weight: u32) {
+    let column = if steep { minor } else { major }
+    let row = if steep { major } else { minor }
+    if column < 0 || column >= f.w.to_i64() || row < 0 || row >= f.h.to_i64() { return }
+    let at = (row.to_u64() * f.w.to_u64() + column.to_u64()) * 3
+    f.acc[at] = f.acc[at] + ((color.r.to_u32() * weight) >> 8)
+    f.acc[at + 1] = f.acc[at + 1] + ((color.g.to_u32() * weight) >> 8)
+    f.acc[at + 2] = f.acc[at + 2] + ((color.b.to_u32() * weight) >> 8)
+}

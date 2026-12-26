@@ -1,0 +1,91 @@
+namespace nx.render
+
+/// Parallel arrays, one entry per point. `size` is the kernel class 0, 1 or 2 (radius 1, 2
+/// or 3 pixels); larger values draw as 2.
+pub struct Points { pos: Vec<Vec3> = [], color: Vec<Rgb> = [], size: Vec<u8> = [] }
+
+pub fn Points.clear(mut p: Points) {
+    p.pos.clear()
+    p.color.clear()
+    p.size.clear()
+}
+
+pub fn Points.push(mut p: Points, pos: Vec3, color: Rgb, size: u8) {
+    p.pos.push(pos)
+    p.color.push(color)
+    p.size.push(size)
+}
+
+@derive(Copy, Eq)
+pub struct Line { a: Vec3, b: Vec3, color: Rgb }
+
+pub const MAX_W: u32 = 1280u32  // 720p until 1080p is measured on the owner's laptop (D1)
+pub const MAX_H: u32 = 720u32
+
+// A kernel is at most 7 rows tall, so with bands of 8 rows or more it touches at most two.
+const MIN_BAND_ROWS: u64 = 8u64
+const DEFAULT_BANDS: u32 = 12u32
+
+/// One rendered image (straight-alpha RGBA8) and the scratch that produced it.
+pub struct Frame {
+    w: u32,
+    h: u32,
+    rgba: Vec<u8>,
+    // Three channel sums per pixel. One hit adds at most 255, so u32 holds 16 million hits
+    // on one pixel.
+    priv acc: Vec<u32>,
+    // Indexed by point, valid for the first `projected` points. A culled point has depth < 0.
+    priv screen_x: Vec<i32>,
+    priv screen_y: Vec<i32>,
+    priv depth: Vec<f32>,
+    priv projected: u64,
+    priv band_start: Vec<u64>,
+    priv band_points: Vec<u32>,
+    priv kernels: Vec<u32>,
+    priv tone: Vec<u8>,
+}
+
+pub fn Frame.new() -> Frame {
+    let max_bands = MAX_H.to_u64() / MIN_BAND_ROWS
+    Frame {
+        w: 1u32,
+        h: 1u32,
+        rgba: Vec.filled(4u64, 0u8),
+        acc: Vec.filled(3u64, 0u32),
+        screen_x: [],
+        screen_y: [],
+        depth: [],
+        projected: 0u64,
+        band_start: Vec.filled(max_bands + 1, 0u64),
+        band_points: [],
+        kernels: kernel_table(),
+        tone: tone_table(),
+    }
+}
+
+/// Sets the image size, clamped to 1..MAX_W by 1..MAX_H. Returns true when it changed; the
+/// image is then blank and picking finds nothing until the next `render`.
+pub fn Frame.resize(mut f: Frame, w: u32, h: u32) -> bool {
+    let width = std.num.clamp(w, 1u32, MAX_W)
+    let height = std.num.clamp(h, 1u32, MAX_H)
+    if width == f.w && height == f.h { return false }
+    let pixels = width.to_u64() * height.to_u64()
+    f.w = width
+    f.h = height
+    f.rgba = Vec.filled(pixels * 4, 0u8)
+    f.acc = Vec.filled(pixels * 3, 0u32)
+    f.projected = 0u64
+    true
+}
+
+/// Grows the per-point scratch to hold `n` points, so that `render` does not allocate.
+pub fn Frame.reserve_points(mut f: Frame, n: u64) {
+    if n <= f.depth.len() { return }
+    f.screen_x = Vec.filled(n, 0i32)
+    f.screen_y = Vec.filled(n, 0i32)
+    f.depth = Vec.filled(n, -1.0f32)
+    f.band_points = Vec.filled(n * 2, 0u32)
+    f.projected = 0u64
+}
+
+pub fn frame_sha256(f: Frame) -> str { nx.formats.sha256_hex(f.rgba.view_of()) }

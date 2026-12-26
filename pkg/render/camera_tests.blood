@@ -1,0 +1,65 @@
+namespace nx.render
+
+fn close(a: f32, b: f32, tolerance: f32) -> bool { a - b < tolerance && b - a < tolerance }
+
+fn screen(c: Camera, p: Vec3) -> (f32, f32) {
+    let view = View.new(c, 200u32, 100u32)
+    view.to_screen(view.to_camera(p))
+}
+
+// A 90 degree vertical field of view on a 100 px tall frame has a focal length of 50 px.
+fn wide(yaw: f32, pitch: f32) -> Camera {
+    Camera { target: Vec3 { x: 1.0, y: 2.0, z: 3.0 }, distance: 10.0, yaw, pitch, fov_deg: 90.0 }
+}
+
+test "the target is at the centre, x to the right and y up" {
+    let c = wide(0.0, 0.0)
+    let centre = screen(c, c.target)
+    assert close(centre.0, 100.0, 0.001) && close(centre.1, 50.0, 0.001)
+    let moved = screen(c, Vec3 { x: 3.0, y: 3.0, z: 3.0 })
+    assert close(moved.0, 110.0, 0.001) && close(moved.1, 45.0, 0.001)
+    // Twice as close doubles the offset.
+    let nearer = screen(c, Vec3 { x: 3.0, y: 3.0, z: 8.0 })
+    assert close(nearer.0, 120.0, 0.001) && close(nearer.1, 40.0, 0.001)
+}
+
+test "positive yaw moves the eye toward +x and positive pitch upward" {
+    // From +x, -z is to the right.
+    let side = screen(wide(1.5707964, 0.0), Vec3 { x: 1.0, y: 2.0, z: 1.0 })
+    assert close(side.0, 110.0, 0.001) && close(side.1, 50.0, 0.001)
+    // From above, a point farther along -z is higher on screen.
+    let top = screen(wide(0.0, 1.5), Vec3 { x: 1.0, y: 2.0, z: 1.0 })
+    assert close(top.0, 100.0, 0.001) && top.1 < 41.0
+}
+
+test "orbit clamps pitch at 89 degrees" {
+    let c = wide(0.0, 0.0)
+    assert close(c.orbit(0.0, 10.0).pitch, 1.5533430, 0.00001)
+    assert close(c.orbit(0.0, -10.0).pitch, -1.5533430, 0.00001)
+    let turned = c.orbit(7.0, 0.25)
+    assert turned.yaw == 7.0 && turned.pitch == 0.25
+}
+
+test "zoom clamps the distance" {
+    let c = wide(0.0, 0.0)
+    assert c.zoom(2.0).distance == 20.0
+    assert c.zoom(0.0001).distance == 0.5
+    assert c.zoom(1000.0).distance == 500.0
+}
+
+test "lerp reaches both ends and is continuous" (seed: u64, mut t: std.Tape) {
+    let a = Camera { target: Vec3 { x: -3.3, y: 0.1, z: 7.7 }, distance: 14.0, yaw: 0.6, pitch: 0.3 }
+    let b = Camera { target: Vec3 { x: 1.1, y: -2.9, z: 0.3 }, distance: 3.7, yaw: -1.9, pitch: -0.7, fov_deg: 40.0 }
+    assert a.lerp(b, 0.0) == a
+    assert a.lerp(b, 1.0) == b
+    let s = t.pick(1000u64).to_f32() / 1000.0
+    let before = a.lerp(b, s)
+    let after = a.lerp(b, s + 0.001)
+    assert close(before.target.x, after.target.x, 0.011)
+    assert close(before.target.y, after.target.y, 0.01)
+    assert close(before.target.z, after.target.z, 0.01)
+    assert close(before.distance, after.distance, 0.011)
+    assert close(before.yaw, after.yaw, 0.01)
+    assert close(before.pitch, after.pitch, 0.01)
+    assert close(before.fov_deg, after.fov_deg, 0.01)
+}

@@ -1,0 +1,83 @@
+namespace nx.render
+
+/// Orbit camera, y up. `yaw` and `pitch` are radians; at both zero the eye sits on +z of
+/// `target`. `fov_deg` is the vertical field of view.
+@derive(Copy, Eq)
+pub struct Camera { target: Vec3, distance: f32, yaw: f32, pitch: f32, fov_deg: f32 = 32.0 }
+
+const RADIANS_PER_DEGREE: f32 = 0.017453292
+const MAX_PITCH: f32 = 89.0 * RADIANS_PER_DEGREE
+const MIN_DISTANCE: f32 = 0.5
+const MAX_DISTANCE: f32 = 500.0
+const NEAR: f32 = 0.05
+
+pub fn Camera.orbit(c: Camera, dyaw: f32, dpitch: f32) -> Camera {
+    let pitch = std.f32.clamp(c.pitch + dpitch, -MAX_PITCH, MAX_PITCH)
+    Camera { yaw: c.yaw + dyaw, pitch, ..c }
+}
+
+pub fn Camera.zoom(c: Camera, factor: f32) -> Camera {
+    Camera { distance: std.f32.clamp(c.distance * factor, MIN_DISTANCE, MAX_DISTANCE), ..c }
+}
+
+// Not a + (b - a) * t: that form misses `b` at t = 1 by rounding, so a spring never settles.
+fn mix(a: f32, b: f32, t: f32) -> f32 { a * (1.0 - t) + b * t }
+
+pub fn Camera.lerp(a: Camera, b: Camera, t: f32) -> Camera {
+    Camera {
+        target: Vec3 {
+            x: mix(a.target.x, b.target.x, t),
+            y: mix(a.target.y, b.target.y, t),
+            z: mix(a.target.z, b.target.z, t),
+        },
+        distance: mix(a.distance, b.distance, t),
+        yaw: mix(a.yaw, b.yaw, t),
+        pitch: mix(a.pitch, b.pitch, t),
+        fov_deg: mix(a.fov_deg, b.fov_deg, t),
+    }
+}
+
+// The view-projection transform for one frame size, as a basis plus a focal length.
+@derive(Copy)
+struct View {
+    eye: Vec3,
+    right: Vec3,
+    up: Vec3,
+    forward: Vec3,
+    focal: f32,
+    center_x: f32,
+    center_y: f32,
+}
+
+fn View.new(c: Camera, w: u32, h: u32) -> View {
+    let (sin_yaw, cos_yaw) = std.f32.sin_cos(c.yaw)
+    let (sin_pitch, cos_pitch) = std.f32.sin_cos(c.pitch)
+    let forward = Vec3 { x: -cos_pitch * sin_yaw, y: -sin_pitch, z: -cos_pitch * cos_yaw }
+    let right = Vec3 { x: cos_yaw, y: 0.0, z: -sin_yaw }
+    let half_fov = 0.5 * c.fov_deg * RADIANS_PER_DEGREE
+    View {
+        eye: Vec3 {
+            x: c.target.x - forward.x * c.distance,
+            y: c.target.y - forward.y * c.distance,
+            z: c.target.z - forward.z * c.distance,
+        },
+        right,
+        up: right.cross(forward),
+        forward,
+        focal: 0.5 * h.to_f32() / (std.f32.sin(half_fov) / std.f32.cos(half_fov)),
+        center_x: 0.5 * w.to_f32(),
+        center_y: 0.5 * h.to_f32(),
+    }
+}
+
+// Camera-space position: x right, y up, z depth in front of the eye.
+fn View.to_camera(v: View, p: Vec3) -> Vec3 {
+    let d = p.sub(v.eye)
+    Vec3 { x: d.dot(v.right), y: d.dot(v.up), z: d.dot(v.forward) }
+}
+
+// Pixel coordinates of a camera-space point with z >= NEAR; pixel i spans [i, i + 1), y down.
+fn View.to_screen(v: View, c: Vec3) -> (f32, f32) {
+    let scale = v.focal / c.z
+    (v.center_x + c.x * scale, v.center_y - c.y * scale)
+}

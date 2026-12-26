@@ -1,0 +1,15 @@
+namespace nx.render
+
+@derive(Copy, Eq)
+pub struct Vec3 { x: f32, y: f32, z: f32 }
+
+@derive(Copy, Eq)
+pub struct Rgb { r: u8, g: u8, b: u8 }
+
+fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+fn Vec3.dot(a: Vec3, b: Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
