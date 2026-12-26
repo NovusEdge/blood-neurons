@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Neuron explorer</title>
+<style>
+  * { box-sizing: border-box }
+  :root { color-scheme: dark; background: #101012; color: #edeef0; font: 13px system-ui, sans-serif }
+  body { margin: 0; padding: 16px }
+  #stage { position: relative; overflow: hidden }
+  #surface { position: relative; height: 520px; overflow: hidden; user-select: none; touch-action: none }
+  canvas, #access, #access-overlay, :is(#access, #access-overlay) button { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
+  /* The map sits outside #surface because the host resizes every canvas inside it.
+     It is over the ui canvas, with pointer-events none so input still reaches #surface. */
+  #map { position: absolute; display: none; z-index: 1; pointer-events: none }
+</style>
+<div id="stage">
+  <div id="surface" data-manual-start="true" role="group" aria-label="Neuron explorer">
+    <canvas id="back" aria-hidden="true"></canvas>
+    <canvas id="labels" aria-hidden="true"></canvas>
+    <div id="access"></div>
+  </div>
+  <canvas id="map" aria-hidden="true"></canvas>
+</div>
+<p id="error" role="alert" hidden></p>
+<script type="module" src="main.js"></script>
+</html>
