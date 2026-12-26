@@ -1,0 +1,425 @@
+namespace nx.packer
+
+// The quiet NaN the pack stores for a lens row without a score.
+const NO_SCORE_BITS: u32 = 2_143_289_344u32
+
+const ROUTING_WEIGHTED: u8 = 0u8
+const WEIGHTS_ONLY: u8 = 1u8
+
+/// The neurons of one (layer, group): one shard of each table and one map chunk.
+@derive(Copy)
+struct Block { layer: u32, group: u32, id_base: u32, count: u32 }
+
+fn Block.holds(b: Block, neuron: u32) -> bool { neuron >= b.id_base && neuron - b.id_base < b.count }
+
+fn blocks_of(d: nx.formats.Descriptor) -> Vec<Block> {
+    let out: Vec<Block> = Vec.new()
+    for i in 0..d.ranges.len() {
+        let n = out.len()
+        if n > 0u64 && out[n - 1u64].layer == d.ranges[i].layer && out[n - 1u64].group == d.ranges[i].group {
+            out[n - 1u64].count += d.ranges[i].count
+        } else {
+            out.push(Block {
+                layer: d.ranges[i].layer,
+                group: d.ranges[i].group,
+                id_base: d.ranges[i].id_base,
+                count: d.ranges[i].count,
+            })
+        }
+    }
+    out
+}
+
+struct Shard { table: str, layer: u32, group: u32, path: str, rows: u64, sha256: str }
+
+struct Dataset {
+    root: str,
+    descriptor_json: std.json.Value,
+    descriptor: nx.formats.Descriptor,
+    link_window: u32,
+    enums: Vec<(str, Vec<str>)>,
+    sources: Vec<(str, str, str)>,
+    shards: Vec<Shard>,
+}
+
+fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Reject } {
+    try { std.sys.Fs.read(path)? } catch { e => fail Reject { why: "cannot read: ${e}" } }
+}
+
+fn read_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { Reject } {
+    let bytes = read_bytes(path)?
+    try { std.json.Value.parse_bytes(bytes)? } catch {
+        std.json.Bad { .. } => fail Reject { why: "not valid JSON" },
+    }
+}
+
+fn member(v: std.json.Value, key: str) -> std.json.Value fails { Reject } {
+    let .Some(found) = v.get_view(key) else { fail Reject { why: "missing member $key" } }
+    found.to_owned()
+}
+
+fn element(v: std.json.Value, i: u64) -> std.json.Value fails { Reject } {
+    let .Some(found) = v.at_view(i) else { fail Reject { why: "missing array element $i" } }
+    found.to_owned()
+}
+
+fn text_member(v: std.json.Value, key: str) -> str fails { Reject } {
+    let .Some(s) = member(v, key)?.as_str() else { fail Reject { why: "$key is not a string" } }
+    s
+}
+
+fn int_member(v: std.json.Value, key: str) -> u64 fails { Reject } {
+    let .Some(n) = member(v, key)?.as_u64() else { fail Reject { why: "$key is not a non-negative integer" } }
+    n
+}
+
+fn small_member(v: std.json.Value, key: str) -> u32 fails { Reject } {
+    let n = int_member(v, key)?
+    if n > 4_294_967_295u64 { reject("$key is out of range")? }
+    n.to_u32()
+}
+
+fn open_dataset(root: str) -> Dataset needs { std.sys.Fs } fails { PackerError } {
+    let (descriptor_json, descriptor) = try {
+        let json = read_json(std.path.join(root, "descriptor.json"))?
+        let descriptor = parse_checked_descriptor(json)?
+        (json, descriptor)
+    } catch {
+        Reject { why } => fail PackerError.Input { file: "descriptor.json", why, others: Vec.new() },
+    }
+    try {
+        read_manifest(root, move descriptor_json, move descriptor)?
+    } catch {
+        Reject { why } => fail PackerError.Input { file: "manifest.json", why, others: Vec.new() },
+    }
+}
+
+fn parse_checked_descriptor(json: std.json.Value) -> nx.formats.Descriptor fails { Reject } {
+    let descriptor = try { nx.formats.parse_descriptor(json)? } catch { e => fail Reject { why: "${e}" } }
+    let digest = try { nx.formats.descriptor_hash(json)? } catch { e => fail Reject { why: "${e}" } }
+    if descriptor.hash != digest { reject("meta.hash is missing or does not match")? }
+    descriptor
+}
+
+fn read_manifest(
+    root: str,
+    move descriptor_json: std.json.Value,
+    move descriptor: nx.formats.Descriptor,
+) -> Dataset needs { std.sys.Fs } fails { Reject } {
+    let manifest = read_json(std.path.join(root, "manifest.json"))?
+    if text_member(manifest, "schema")? != "nx.dataset/1" { reject("schema is not nx.dataset/1")? }
+    if text_member(manifest, "descriptor_hash")? != descriptor.hash {
+        reject("descriptor_hash does not match descriptor.json")?
+    }
+    let link_window = small_member(member(manifest, "params")?, "link_window")?
+
+    let enums: Vec<(str, Vec<str>)> = Vec.new()
+    match member(manifest, "enums")? {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let labels: Vec<str> = Vec.new()
+                for j in 0..values[i].len() {
+                    let .Some(label) = element(values[i], j)?.as_str() else {
+                        fail Reject { why: "enum label is not a string" }
+                    }
+                    labels.push(label)
+                }
+                enums.push((keys[i].clone(), labels))
+            }
+        }
+        _ => reject("enums is not an object")?,
+    }
+
+    let sources: Vec<(str, str, str)> = Vec.new()
+    let source_list = member(manifest, "sources")?
+    for i in 0..source_list.len() {
+        let s = element(source_list, i)?
+        sources.push((text_member(s, "name")?, text_member(s, "revision")?, text_member(s, "licence")?))
+    }
+
+    let shards: Vec<Shard> = Vec.new()
+    let seen: Set<str> = Set.new()
+    let shard_list = member(manifest, "shards")?
+    for i in 0..shard_list.len() {
+        let s = element(shard_list, i)?
+        let shard = Shard {
+            table: text_member(s, "table")?,
+            layer: small_member(s, "layer")?,
+            group: small_member(s, "group")?,
+            path: text_member(s, "path")?,
+            rows: int_member(s, "rows")?,
+            sha256: text_member(s, "sha256")?,
+        }
+        if shard.path.starts_with("/") || shard.path.contains("..") { reject("unsafe shard path ${shard.path}")? }
+        if !seen.insert("${shard.table} ${shard.layer} ${shard.group}") {
+            reject("shard ${shard.path} is listed twice")?
+        }
+        shards.push(move shard)
+    }
+    Dataset { root: root.clone(), descriptor_json, descriptor, link_window, enums, sources, shards }
+}
+
+/// Index into `shards`, or `shards.len()` when the dataset does not list that shard.
+fn Dataset.find(d: Dataset, table: str, layer: u32, group: u32) -> u64 {
+    for i in 0..d.shards.len() {
+        if d.shards[i].table == table && d.shards[i].layer == layer && d.shards[i].group == group { return i }
+    }
+    d.shards.len()
+}
+
+/// The bytes of shard `i`, checked against the manifest's SHA-256 before anything parses them.
+fn Dataset.load(d: Dataset, i: u64) -> Vec<u8> needs { std.sys.Fs } fails { Reject } {
+    let bytes = read_bytes(std.path.join(d.root, d.shards[i].path))?
+    if nx.formats.sha256_hex(bytes) != d.shards[i].sha256 { reject("sha256 does not match the manifest")? }
+    bytes
+}
+
+fn arrow_failure(e: arrow.Error) -> Reject { Reject { why: "arrow: ${e}" } }
+
+/// Arrow decompresses bodies and applies dictionary deltas without saying so, and a dataset
+/// has neither (specs/dataset.md, Tables). The message headers are the only place to see them.
+fn refuse_compression_and_deltas(src: [u8]) fails { arrow.Error } {
+    // FileReader has already checked both magics and the footer length.
+    let footer_len = std.bytes.load_i32_le(src, src.len() - 10u64).to_u64()
+    let data = src[0u64..src.len() - 10u64 - footer_len]
+    let options = arrow.IpcReadOptions {}
+    let pos = 8u64
+    while true {
+        let .Some(msg) = arrow.parse_encapsulated_message(data, pos, options)? else { break }
+        let header = arrow.FbTable.root(data[msg.fb_start..msg.fb_start + msg.fb_len])?
+        let is_dictionary = msg.header_type == 2u8
+        if is_dictionary || msg.header_type == 3u8 {
+            let .Some(body) = header.get_table(8u64)? else { fail arrow.Error.InvalidBatch }
+            if is_dictionary {
+                if body.get_bool(8u64, false)? { fail arrow.Error.UnsupportedType }
+                let .Some(inner) = body.get_table(6u64)? else { fail arrow.Error.InvalidBatch }
+                if inner.get_table(10u64)?.is_some() { fail arrow.Error.UnsupportedCompression }
+            } else if body.get_table(10u64)?.is_some() {
+                fail arrow.Error.UnsupportedCompression
+            }
+        }
+        pos = msg.next_pos
+    }
+}
+
+/// Every record batch of an Arrow IPC file that holds `rows` rows in total.
+fn read_batches(src: [u8], rows: u64) -> Vec<arrow.RecordBatch> fails { Reject } {
+    let out: Vec<arrow.RecordBatch> = Vec.new()
+    let total = 0u64
+    try {
+        let reader = arrow.FileReader.new(src)?
+        refuse_compression_and_deltas(src)?
+        for i in 0..reader.num_batches() {
+            let batch = reader.read_batch(src, i)?
+            total += batch.num_rows()
+            out.push(move batch)
+        }
+    } catch {
+        e => fail arrow_failure(e),
+    }
+    if total != rows { reject("$total rows, the manifest says $rows")? }
+    out
+}
+
+fn require_column(batch: arrow.RecordBatch, name: str, want: arrow.DataType) fails { Reject } {
+    let .Some(column) = batch.column_by_name(name) else { fail Reject { why: "no column $name" } }
+    if column.data_type() != want { reject("column $name has the wrong type")? }
+}
+
+fn no_nulls(batch: arrow.RecordBatch, name: str) fails { Reject } {
+    let .Some(column) = batch.column_by_name(name) else { fail Reject { why: "no column $name" } }
+    if column.null_count() != 0u64 { reject("column $name holds nulls")? }
+}
+
+fn u32_column(batch: arrow.RecordBatch, name: str, mut out: Vec<u32>) fails { Reject } {
+    require_column(batch, name, .UInt32)?
+    no_nulls(batch, name)?
+    if batch.column_by_name(name) is .Some(.Primitive(p)) {
+        for i in 0..p.len() { out.push(p.u32_at(i)) }
+    }
+}
+
+fn u16_column(batch: arrow.RecordBatch, name: str, mut out: Vec<u16>) fails { Reject } {
+    require_column(batch, name, .UInt16)?
+    no_nulls(batch, name)?
+    if batch.column_by_name(name) is .Some(.Primitive(p)) {
+        for i in 0..p.len() { out.push(p.u16_at(i)) }
+    }
+}
+
+fn u8_column(batch: arrow.RecordBatch, name: str, mut out: Vec<u8>) fails { Reject } {
+    require_column(batch, name, .UInt8)?
+    no_nulls(batch, name)?
+    if batch.column_by_name(name) is .Some(.Primitive(p)) {
+        for i in 0..p.len() { out.push(p.u8_at(i)) }
+    }
+}
+
+fn i8_column(batch: arrow.RecordBatch, name: str, mut out: Vec<i8>) fails { Reject } {
+    require_column(batch, name, .Int8)?
+    no_nulls(batch, name)?
+    if batch.column_by_name(name) is .Some(.Primitive(p)) {
+        for i in 0..p.len() { out.push(p.i8_at(i)) }
+    }
+}
+
+fn f32_column(batch: arrow.RecordBatch, name: str, mut out: Vec<f32>) fails { Reject } {
+    require_column(batch, name, .Float32)?
+    no_nulls(batch, name)?
+    if batch.column_by_name(name) is .Some(.Primitive(p)) {
+        for i in 0..p.len() { out.push(p.f32_at(i)) }
+    }
+}
+
+fn f64_column(batch: arrow.RecordBatch, name: str, mut out: Vec<f64>) fails { Reject } {
+    require_column(batch, name, .Float64)?
+    no_nulls(batch, name)?
+    if batch.column_by_name(name) is .Some(.Primitive(p)) {
+        for i in 0..p.len() { out.push(p.f64_at(i)) }
+    }
+}
+
+fn str_column(batch: arrow.RecordBatch, name: str, mut out: Vec<str>) fails { Reject } {
+    require_column(batch, name, .Utf8)?
+    no_nulls(batch, name)?
+    if batch.column_by_name(name) is .Some(.Binary(b)) {
+        for i in 0..b.len() {
+            let got = try { b.get_str(i)? } catch { e => fail arrow_failure(e) }
+            let .Some(s) = got else { fail Reject { why: "column $name holds nulls" } }
+            out.push(s)
+        }
+    }
+}
+
+struct LensTable {
+    lens: Vec<u32>,
+    neuron: Vec<u32>,
+    pole: Vec<u8>,
+    rank: Vec<u16>,
+    token: Vec<u32>,
+    score: Vec<f32>,
+}
+
+fn LensTable.new() -> LensTable {
+    LensTable { lens: Vec.new(), neuron: Vec.new(), pole: Vec.new(), rank: Vec.new(), token: Vec.new(), score: Vec.new() }
+}
+
+fn read_lens_table(src: [u8], rows: u64) -> LensTable fails { Reject } {
+    let t = LensTable.new()
+    for batch in read_batches(src, rows)? {
+        u32_column(batch, "lens", mut t.lens)?
+        u32_column(batch, "neuron", mut t.neuron)?
+        u8_column(batch, "pole", mut t.pole)?
+        u16_column(batch, "rank", mut t.rank)?
+        u32_column(batch, "token", mut t.token)?
+        require_column(batch, "score", .Float32)?
+        if batch.column_by_name("score") is .Some(.Primitive(p)) {
+            for i in 0..p.len() {
+                t.score.push(if p.is_valid(i) { p.f32_at(i) } else { std.f32.from_bits(NO_SCORE_BITS) })
+            }
+        }
+    }
+    t
+}
+
+struct LinkTable { source: Vec<u32>, target: Vec<u32>, sign: Vec<i8>, weight: Vec<f32>, kind: Vec<u8> }
+
+fn LinkTable.new() -> LinkTable {
+    LinkTable { source: Vec.new(), target: Vec.new(), sign: Vec.new(), weight: Vec.new(), kind: Vec.new() }
+}
+
+fn read_link_table(src: [u8], rows: u64) -> LinkTable fails { Reject } {
+    let t = LinkTable.new()
+    for batch in read_batches(src, rows)? {
+        u32_column(batch, "source", mut t.source)?
+        u32_column(batch, "target", mut t.target)?
+        i8_column(batch, "sign", mut t.sign)?
+        f32_column(batch, "weight", mut t.weight)?
+        let names: Vec<str> = Vec.new()
+        str_column(batch, "kind", mut names)?
+        for name in names {
+            match name {
+                "routing_weighted" => t.kind.push(ROUTING_WEIGHTED),
+                "weights_only" => t.kind.push(WEIGHTS_ONLY),
+                _ => reject("unknown link kind $name")?,
+            }
+        }
+    }
+    t
+}
+
+/// `stat` indexes `names`.
+struct StatTable { neuron: Vec<u32>, pole: Vec<u8>, stat: Vec<u32>, names: Vec<str>, value: Vec<f64> }
+
+fn read_stat_table(src: [u8], rows: u64) -> StatTable fails { Reject } {
+    let t = StatTable { neuron: Vec.new(), pole: Vec.new(), stat: Vec.new(), names: Vec.new(), value: Vec.new() }
+    for batch in read_batches(src, rows)? {
+        u32_column(batch, "neuron", mut t.neuron)?
+        u8_column(batch, "pole", mut t.pole)?
+        f64_column(batch, "value", mut t.value)?
+        no_nulls(batch, "stat")?
+        let .Some(column) = batch.column_by_name("stat") else { fail Reject { why: "no column stat" } }
+        let .Dictionary(d) = column else { fail Reject { why: "column stat is not a dictionary" } }
+        let .Binary(labels) = d.values() else { fail Reject { why: "column stat is not a dictionary of strings" } }
+        let first = t.names.len()
+        for i in 0..labels.len() {
+            let got = try { labels.get_str(i)? } catch { e => fail arrow_failure(e) }
+            let .Some(name) = got else { fail Reject { why: "null stat name" } }
+            t.names.push(name)
+        }
+        for i in 0..d.len() {
+            let key = d.key_index(i)
+            if key >= labels.len() { reject("stat key outside the dictionary")? }
+            t.stat.push((first + key).to_u32())
+        }
+    }
+    t
+}
+
+fn read_lenses(src: [u8], rows: u64) -> Vec<nx.pack.LensInfo> fails { Reject } {
+    let ids: Vec<u32> = Vec.new()
+    let names: Vec<str> = Vec.new()
+    let kinds: Vec<str> = Vec.new()
+    let scores: Vec<str> = Vec.new()
+    for batch in read_batches(src, rows)? {
+        u32_column(batch, "lens", mut ids)?
+        str_column(batch, "name", mut names)?
+        str_column(batch, "kind", mut kinds)?
+        str_column(batch, "score", mut scores)?
+    }
+    let out: Vec<nx.pack.LensInfo> = Vec.new()
+    for i in 0..ids.len() {
+        if i > 0u64 && ids[i - 1u64] >= ids[i] { reject("lenses are out of order")? }
+        out.push(nx.pack.LensInfo { id: ids[i], name: names[i].clone(), kind: kinds[i].clone(), score: scores[i].clone() })
+    }
+    out
+}
+
+/// The neurons shard must be exactly the block's ids in order.
+fn check_neurons(src: [u8], rows: u64, block: Block) fails { Reject } {
+    let ids: Vec<u32> = Vec.new()
+    for batch in read_batches(src, rows)? { u32_column(batch, "neuron", mut ids)? }
+    if ids.len() != block.count.to_u64() { reject("holds ${ids.len()} neurons, the block has ${block.count}")? }
+    for i in 0..ids.len() {
+        if ids[i] != block.id_base + i.to_u32() { reject("row $i is not neuron ${block.id_base + i.to_u32()}")? }
+    }
+}
+
+/// The (x, y) pairs of a layout shard, one per neuron of the block.
+fn read_layout(src: [u8], count: u32) -> Vec<f32> fails { Reject } {
+    let file = try { nx.formats.parse_safetensors(src)? } catch { e => fail Reject { why: "${e}" } }
+    let shape_ok = for i in 0..file.tensors.len() {
+        if file.tensors[i].name == "xy" {
+            break file.tensors[i].dtype == nx.formats.SDType.F32 && file.tensors[i].shape.len() == 2u64
+                && file.tensors[i].shape[0u64] == count.to_u64() && file.tensors[i].shape[1u64] == 2u64
+        }
+    } else {
+        false
+    }
+    if !shape_ok { reject("xy is not F32 [$count, 2]")? }
+    let xy = try { file.f32s(src, "xy")? } catch { e => fail Reject { why: "${e}" } }
+    for v in xy {
+        if !(v >= 0.0f32 && v <= 1.0f32) { reject("xy $v is outside [0, 1]")? }
+    }
+    xy
+}

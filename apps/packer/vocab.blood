@@ -1,0 +1,42 @@
+namespace nx.packer
+
+/// The token ids the lens rows reference, in tokenizer order; a local id is a position in that list.
+struct LocalVocab { global: Vec<u32>, local_of: Vec<u32>, texts: Vec<str> }
+
+const UNUSED: u32 = 4_294_967_295u32
+
+/// `used` is indexed by tokenizer id.
+fn LocalVocab.from_used(used: [bool]) -> LocalVocab {
+    let global: Vec<u32> = Vec.new()
+    let local_of: Vec<u32> = Vec.filled<u32>(used.len(), UNUSED)
+    for token in 0..used.len() {
+        if used[token] {
+            local_of[token] = global.len().to_u32()
+            global.push(token.to_u32())
+        }
+    }
+    LocalVocab { global, local_of, texts: Vec.new() }
+}
+
+fn LocalVocab.len(v: LocalVocab) -> u64 { v.global.len() }
+
+fn LocalVocab.local(v: LocalVocab, token: u32) -> u32 { v.local_of[token.to_u64()] }
+
+/// Takes the text of every referenced token from vocab.arrow, which must cover them all.
+fn LocalVocab.read_texts(mut v: LocalVocab, src: [u8], rows: u64) fails { Reject } {
+    let tokens: Vec<u32> = Vec.new()
+    let texts: Vec<str> = Vec.new()
+    for batch in read_batches(src, rows)? {
+        u32_column(batch, "token", mut tokens)?
+        str_column(batch, "text", mut texts)?
+    }
+    let next = 0u64
+    for i in 0..tokens.len() {
+        if i > 0u64 && tokens[i - 1u64] >= tokens[i] { reject("tokens are out of order")? }
+        if next < v.len() && tokens[i] == v.global[next] {
+            v.texts.push(texts[i].clone())
+            next += 1u64
+        }
+    }
+    if next != v.len() { reject("no text for token ${v.global[next]}, which a lens row names")? }
+}

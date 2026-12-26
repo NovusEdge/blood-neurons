@@ -12,3 +12,6 @@ blood lint
 blood test
 ( cd tools/py && uv sync --frozen && uv run pytest -q )
 if ls web/*_test.js >/dev/null 2>&1; then bun test web/; fi
+# The Python validator reads what the Blood packer writes.
+blood run nx.packer.main -- specs/fixtures/dataset/tiny out/tiny-pack
+( cd tools/py && uv run python -m nx_tools.validate_pack ../../out/tiny-pack )

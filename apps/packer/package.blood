@@ -3,6 +3,9 @@ Package {
     entry: "nx.packer.main"
     deps: [
         Dep { name: "nx.formats" }
+        Dep { name: "nx.pack" }
         Dep { name: "arrow", source: .Blood }
     ]
+    // Tests read specs/fixtures and write packs into temporary directories.
+    test_caps: [.Fs]
 }
