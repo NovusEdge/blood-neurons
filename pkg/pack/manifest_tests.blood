@@ -36,7 +36,7 @@ fn stored(files: PackFiles, m: Manifest, key: str) -> (ChunkEntry, Vec<u8>) fail
 
 /// `manifest` with `from`, which must occur, replaced by `to`.
 fn edited(manifest: Vec<u8>, from: str, to: str) -> Vec<u8> fails { std.Malformed } {
-    let text = std.text.from_utf8(manifest.clone())?
+    let text = std.text.from_utf8_slice(manifest)?
     assert text.contains(from)
     std.slice.to_vec(std.bytes.of_str(std.text.replace(text, from, to)))
 }

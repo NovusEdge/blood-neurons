@@ -64,6 +64,7 @@ pub struct TokenIndexBlock {
 }
 
 /// The neurons of one (layer, group), which are one map chunk.
+@derive(Copy)
 struct Block { layer: u32, group: u32, id_base: u32, count: u32 }
 
 fn blocks_of(d: nx.formats.Descriptor) -> Vec<Block> {
