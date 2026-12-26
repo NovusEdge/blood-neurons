@@ -1,0 +1,237 @@
+namespace nx.formats
+
+@derive(Copy, Eq)
+pub enum SDType { F32, F16, BF16, U32, I32, U8 }
+
+/// `start` and `end` count from `SafeFile.data_start`.
+pub struct STensor { name: str, dtype: SDType, shape: Vec<u64>, start: u64, end: u64 }
+
+pub struct SafeFile { tensors: Vec<STensor>, metadata: Vec<(str, str)>, data_start: u64 }
+
+/// `DType` is also a read of a tensor as a type it does not hold.
+@derive(Show)
+pub enum SafeError { Header { why: str }, Bounds { name: str }, DType { name: str }, Missing { name: str } }
+
+// The limit the safetensors library itself applies.
+const MAX_HEADER: u64 = 104_857_600u64
+
+/// Reads the header and checks every tensor lies inside `b` without overlapping another.
+pub fn parse_safetensors(b: [u8]) -> SafeFile fails { SafeError } {
+    let header_len = try {
+        read_u64(b, 0u64)?
+    } catch {
+        Truncated { .. } => fail SafeError.Header { why: "shorter than 8 bytes" },
+    }
+    if header_len > MAX_HEADER || header_len > b.len() - 8u64 {
+        fail SafeError.Header { why: "header length exceeds the file or 100 MiB" }
+    }
+    let data_start = 8u64 + header_len
+    let header = try {
+        std.json.Value.parse_bytes(b[8u64..data_start])?
+    } catch {
+        std.json.Bad { .. } => fail SafeError.Header { why: "header is not JSON" },
+    }
+
+    let tensors: Vec<STensor> = Vec.new()
+    let metadata: Vec<(str, str)> = Vec.new()
+    match header {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == "__metadata__" {
+                    read_metadata(values[i], mut metadata)?
+                } else {
+                    tensors.push(read_tensor(keys[i], values[i], b.len() - data_start)?)
+                }
+            }
+        }
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => {
+            fail SafeError.Header { why: "header is not an object" }
+        }
+    }
+    check_disjoint(mut tensors)?
+    SafeFile { tensors, metadata, data_start }
+}
+
+/// Values of an F32 tensor, or of an F16 or BF16 one widened to f32.
+pub fn SafeFile.f32s(f: SafeFile, b: [u8], name: str) -> Vec<f32> fails { SafeError } {
+    let i = f.index_of(name)?
+    let dtype = f.tensors[i].dtype
+    if dtype != SDType.F32 && dtype != SDType.F16 && dtype != SDType.BF16 {
+        fail SafeError.DType { name: name.clone() }
+    }
+    let size = dtype_size(dtype)
+    let (lo, hi) = f.byte_range(b, i)?
+    let data = b[lo..hi]
+    let out: Vec<f32> = Vec.new()
+    try {
+        for k in 0..(hi - lo) / size {
+            let at = k * size
+            if dtype == SDType.F32 {
+                out.push(read_f32(data, at)?)
+            } else if dtype == SDType.F16 {
+                out.push(f16_to_f32(read_u16(data, at)?))
+            } else {
+                // bf16 is the top half of an f32.
+                out.push(std.f32.from_bits(read_u16(data, at)?.to_u32() << 16u32))
+            }
+        }
+    } catch {
+        Truncated { .. } => fail SafeError.Bounds { name: name.clone() },
+    }
+    out
+}
+
+pub fn SafeFile.u32s(f: SafeFile, b: [u8], name: str) -> Vec<u32> fails { SafeError } {
+    let i = f.index_of(name)?
+    if f.tensors[i].dtype != SDType.U32 { fail SafeError.DType { name: name.clone() } }
+    let (lo, hi) = f.byte_range(b, i)?
+    let data = b[lo..hi]
+    let out: Vec<u32> = Vec.new()
+    try {
+        for k in 0..(hi - lo) / 4u64 { out.push(read_u32(data, k * 4u64)?) }
+    } catch {
+        Truncated { .. } => fail SafeError.Bounds { name: name.clone() },
+    }
+    out
+}
+
+pub fn SafeFile.meta(f: SafeFile, key: str) -> Option<str> {
+    for i in 0..f.metadata.len() {
+        if f.metadata[i].0 == key { return .Some(f.metadata[i].1.clone()) }
+    }
+    .None
+}
+
+fn SafeFile.index_of(f: SafeFile, name: str) -> u64 fails { SafeError } {
+    for i in 0..f.tensors.len() {
+        if f.tensors[i].name == name { return i }
+    }
+    fail SafeError.Missing { name: name.clone() }
+}
+
+// `b` is passed again on every read, so it may not be the buffer that was parsed.
+fn SafeFile.byte_range(f: SafeFile, b: [u8], i: u64) -> (u64, u64) fails { SafeError } {
+    let lo = f.data_start + f.tensors[i].start
+    let hi = f.data_start + f.tensors[i].end
+    if hi > b.len() { fail SafeError.Bounds { name: f.tensors[i].name.clone() } }
+    (lo, hi)
+}
+
+fn dtype_size(d: SDType) -> u64 {
+    match d {
+        .F32 | .U32 | .I32 => 4u64,
+        .F16 | .BF16 => 2u64,
+        .U8 => 1u64,
+    }
+}
+
+fn parse_dtype(text: str, name: str) -> SDType fails { SafeError } {
+    match text {
+        "F32" => SDType.F32,
+        "F16" => SDType.F16,
+        "BF16" => SDType.BF16,
+        "U32" => SDType.U32,
+        "I32" => SDType.I32,
+        "U8" => SDType.U8,
+        _ => fail SafeError.DType { name: name.clone() },
+    }
+}
+
+fn read_metadata(v: std.json.Value, mut out: Vec<(str, str)>) fails { SafeError } {
+    match v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let .Some(text) = values[i].as_str() else {
+                    fail SafeError.Header { why: "metadata values must be strings" }
+                }
+                out.push((keys[i].clone(), text))
+            }
+        }
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => {
+            fail SafeError.Header { why: "metadata is not an object" }
+        }
+    }
+}
+
+fn read_u64_list(entry: std.json.Value, key: str) -> Vec<u64> fails { SafeError } {
+    let .Some(list) = entry.get_view(key) else {
+        fail SafeError.Header { why: "tensor entry lacks $key" }
+    }
+    if !list.is_array() { fail SafeError.Header { why: "$key is not an array" } }
+    let out: Vec<u64> = Vec.new()
+    for i in 0..list.len() {
+        let .Some(item) = list.at_view(i) else { fail SafeError.Header { why: "bad $key" } }
+        let .Some(n) = item.as_u64() else {
+            fail SafeError.Header { why: "$key holds a non-integer" }
+        }
+        out.push(n)
+    }
+    out
+}
+
+fn read_tensor(name: str, entry: std.json.Value, data_len: u64) -> STensor fails { SafeError } {
+    let .Some(dtype_value) = entry.get_view("dtype") else {
+        fail SafeError.Header { why: "tensor entry lacks dtype" }
+    }
+    let .Some(dtype_text) = dtype_value.as_str() else {
+        fail SafeError.Header { why: "dtype is not a string" }
+    }
+    let dtype = parse_dtype(dtype_text, name)?
+    let shape = read_u64_list(entry, "shape")?
+    let offsets = read_u64_list(entry, "data_offsets")?
+    if offsets.len() != 2u64 { fail SafeError.Header { why: "data_offsets is not a pair" } }
+    let start = offsets[0u64]
+    let end = offsets[1u64]
+    if start > end || end > data_len { fail SafeError.Bounds { name: name.clone() } }
+    if !shape_matches(shape, dtype_size(dtype), end - start) {
+        fail SafeError.Bounds { name: name.clone() }
+    }
+    STensor { name: name.clone(), dtype, shape, start, end }
+}
+
+/// Whether `shape` of `size`-byte elements takes exactly `len` bytes.
+fn shape_matches(shape: Vec<u64>, size: u64, len: u64) -> bool {
+    for i in 0..shape.len() {
+        if shape[i] == 0u64 { return len == 0u64 }
+    }
+    let total = size
+    for i in 0..shape.len() {
+        // Compared by division: the product of an untrusted shape can overflow.
+        if shape[i] > len / total { return false }
+        total = total * shape[i]
+    }
+    total == len
+}
+
+/// Sorts by offset and refuses tensors that share bytes, or a name.
+fn check_disjoint(mut tensors: Vec<STensor>) fails { SafeError } {
+    tensors.sort_by { (a: STensor, b: STensor) -> std.Ordering =>
+        if a.start == b.start { a.end.cmp(b.end) } else { a.start.cmp(b.start) }
+    }
+    for i in 0..tensors.len() {
+        if i > 0u64 && tensors[i].start < tensors[i - 1u64].end {
+            fail SafeError.Bounds { name: tensors[i].name.clone() }
+        }
+        for j in 0..i {
+            if tensors[j].name == tensors[i].name {
+                fail SafeError.Header { why: "duplicate tensor name" }
+            }
+        }
+    }
+}
+
+fn f16_to_f32(h: u16) -> f32 {
+    let sign = (h & 0x8000u16).to_u32() << 16u32
+    let exponent = ((h >> 10u16) & 0x1fu16).to_u32()
+    let mantissa = (h & 0x3ffu16).to_u32()
+    if exponent == 31u32 {
+        return std.f32.from_bits(sign | 0x7f80_0000u32 | (mantissa << 13u32))
+    }
+    if exponent == 0u32 {
+        // Zero and subnormals are mantissa * 2^-24, which f32 holds exactly.
+        let magnitude = mantissa.to_f32() * std.f32.from_bits(0x3380_0000u32)
+        return std.f32.from_bits(sign | std.f32.to_bits(magnitude))
+    }
+    // Rebias from 15 to 127.
+    std.f32.from_bits(sign | ((exponent + 112u32) << 23u32) | (mantissa << 13u32))
+}

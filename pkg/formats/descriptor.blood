@@ -1,0 +1,468 @@
+namespace nx.formats
+
+/// Neuron ids `id_base .. id_base + count - 1` of one (kind, layer, group).
+@derive(Eq)
+pub struct Range { kind: str, layer: u32, group: u32, count: u32, id_base: u32 }
+
+@derive(Eq)
+pub struct LayerSpec { kinds: Vec<str>, mlp_width: u32, experts: u32, expert_width: u32, activation: str }
+
+/// A descriptor that passed the checks of specs/descriptor.md section 3.
+pub struct Descriptor {
+    repo: str, revision: str, base_model: str, variant: str, dtype: str,
+    tokenizer_hash: str, vocab_size: u32, layers: u32, hidden: u32,
+    layer_specs: Vec<LayerSpec>, neuron_count: u32, ranges: Vec<Range>,
+    sites: Vec<str>, licence: str,
+    /// `meta.hash` as written, not verified against the content; empty when absent.
+    hash: str,
+    json: std.json.Value
+}
+
+/// `path` names the bad member the way `nx_tools.descriptor.validate` does. `HashMismatch`
+/// is for callers that check `hash` against `descriptor_hash`; `parse_descriptor` does not.
+@derive(Show)
+pub enum DescriptorError {
+    Json { why: str },
+    Missing { path: str },
+    Invalid { path: str, why: str },
+    HashMismatch
+}
+
+@derive(Copy, Eq)
+pub enum MatchKind { Exact, Marked, Blocked }
+
+pub struct Match { kind: MatchKind, fields: Vec<str> }
+
+const MAX_U32: u64 = 4_294_967_295u64
+
+/// Validates `v` like the Python reference. Stricter in two places: duplicate keys are
+/// refused, and every width and size must fit u32.
+pub fn parse_descriptor(v: std.json.Value) -> Descriptor fails { DescriptorError } {
+    check_canonical(v)?
+    if !v.is_object() { fail DescriptorError.Invalid { path: "$", why: "expected object" } }
+    // The schema decides which members are legal, so it is checked before them.
+    let schema = str_member(v, "", "schema")?
+    if !is_major_1(schema) {
+        fail DescriptorError.Invalid { path: "schema", why: "unknown descriptor schema" }
+    }
+    let identity = object_member(v, "", "identity")?
+    let precision = object_member(v, "", "precision")?
+    let tokenizer = object_member(v, "", "tokenizer")?
+    let topology = object_member(v, "", "topology")?
+    let addressing = object_member(v, "", "addressing")?
+    let sites = list_member(v, "", "sites")?
+    let meta = object_member(v, "", "meta")?
+    no_unknown(v, "", [
+        "schema", "identity", "precision", "tokenizer", "topology", "addressing", "sites", "meta",
+    ])?
+
+    let repo = str_member(identity, "identity", "repo")?
+    let revision = str_member(identity, "identity", "revision")?
+    let base_model = str_member(identity, "identity", "base_model")?
+    let variant = str_member(identity, "identity", "variant")?
+    no_unknown(identity, "identity", ["repo", "revision", "base_model", "variant"])?
+    check_path_component(base_model, "identity.base_model")?
+    check_path_component(variant, "identity.variant")?
+    check_lower_hex(revision, 40u64, "identity.revision")?
+
+    let dtype = str_member(precision, "precision", "dtype")?
+    no_unknown(precision, "precision", ["dtype"])?
+
+    let tokenizer_hash = str_member(tokenizer, "tokenizer", "hash")?
+    let vocab_size = u32_member(tokenizer, "tokenizer", "vocab_size")?
+    no_unknown(tokenizer, "tokenizer", ["hash", "vocab_size"])?
+    check_lower_hex(tokenizer_hash, 64u64, "tokenizer.hash")?
+
+    let layers = u32_member(topology, "topology", "layers")?
+    let hidden = u32_member(topology, "topology", "hidden")?
+    let specs = list_member(topology, "topology", "layer_specs")?
+    no_unknown(topology, "topology", ["layers", "hidden", "layer_specs"])?
+    if specs.len() != layers.to_u64() {
+        fail DescriptorError.Invalid { path: "topology.layer_specs", why: "one entry per layer" }
+    }
+    let layer_specs = parse_layer_specs(specs)?
+
+    let neuron_count = u64_member(addressing, "addressing", "neuron_count")?
+    let range_list = list_member(addressing, "addressing", "ranges")?
+    no_unknown(addressing, "addressing", ["neuron_count", "ranges"])?
+    let ranges = parse_ranges(range_list, layers, neuron_count)?
+
+    let site_names = parse_sites(sites)?
+
+    // meta is the only object that may carry members added by a later minor.
+    let licence = str_member(meta, "meta", "licence")?
+    let hash = if meta.get_view("hash").is_some() { str_member(meta, "meta", "hash")? } else { "" }
+    if meta.get_view("hash").is_some() { check_lower_hex(hash, 64u64, "meta.hash")? }
+
+    Descriptor {
+        repo, revision, base_model, variant, dtype, tokenizer_hash, vocab_size, layers, hidden,
+        layer_specs, neuron_count: neuron_count.to_u32(), ranges, sites: site_names, licence, hash,
+        json: v.clone(),
+    }
+}
+
+/// SHA-256 of the canonical JSON of `v` without `meta.hash`. Does not validate `v`.
+pub fn descriptor_hash(v: std.json.Value) -> str fails { DescriptorError } {
+    let body = without_meta_hash(v)
+    try {
+        let bytes = canonical_json(body)?
+        sha256_hex(bytes)
+    } catch {
+        NotCanonical { why } => fail DescriptorError.Json { why },
+    }
+}
+
+/// How `b`'s data relates to `a`'s neurons (specs/descriptor.md section 6).
+pub fn compare(a: Descriptor, b: Descriptor) -> Match {
+    let fields: Vec<str> = Vec.new()
+    if a.base_model != b.base_model {
+        fields.push("identity")
+        return Match { kind: MatchKind.Blocked, fields }
+    }
+    // Every member of topology, addressing, precision and tokenizer is a struct field and
+    // unknown members are refused, so comparing fields compares the whole JSON values.
+    if a.layers != b.layers || a.hidden != b.hidden || a.layer_specs != b.layer_specs {
+        fields.push("topology")
+    }
+    if a.neuron_count != b.neuron_count || a.ranges != b.ranges { fields.push("addressing") }
+    if fields.len() > 0 { return Match { kind: MatchKind.Blocked, fields } }
+
+    // Pushed in alphabetical order, which the spec requires.
+    if a.dtype != b.dtype { fields.push("dtype") }
+    if a.repo != b.repo { fields.push("repo") }
+    if a.revision != b.revision { fields.push("revision") }
+    if a.tokenizer_hash != b.tokenizer_hash || a.vocab_size != b.vocab_size {
+        fields.push("tokenizer")
+    }
+    let kind = if fields.len() > 0 { MatchKind.Marked } else { MatchKind.Exact }
+    Match { kind, fields }
+}
+
+/// Id of an MLP neuron; `group` is the expert id, 0 for dense.
+pub fn Descriptor.neuron_id(d: Descriptor, layer: u32, group: u32, index: u32) -> Option<u32> {
+    for i in 0..d.ranges.len() {
+        // "mlp" is the kind of both dense MLPs and experts.
+        if d.ranges[i].kind == "mlp" && d.ranges[i].layer == layer && d.ranges[i].group == group {
+            if index >= d.ranges[i].count { return .None }
+            return .Some(d.ranges[i].id_base + index)
+        }
+    }
+    .None
+}
+
+/// (range index, layer, index within the range), or `.None` at or above `neuron_count`.
+pub fn Descriptor.address_of(d: Descriptor, id: u32) -> Option<(u32, u32, u32)> {
+    let lo = 0u64
+    let hi = d.ranges.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        let base = d.ranges[mid].id_base
+        if id < base {
+            hi = mid
+        } else if id - base >= d.ranges[mid].count {
+            lo = mid + 1u64
+        } else {
+            return .Some((mid.to_u32(), d.ranges[mid].layer, id - base))
+        }
+    }
+    .None
+}
+
+/// "L07 N0628", or "L07 E012 N0628" in a layer with experts. Empty for an unknown id.
+pub fn Descriptor.label(d: Descriptor, id: u32) -> str {
+    let .Some(address) = d.address_of(id) else { return "" }
+    let (range, layer, index) = address
+    let l = zero_padded(layer, 2u64)
+    let n = zero_padded(index, 4u64)
+    if d.layer_specs[layer.to_u64()].experts == 0u32 { return "L$l N$n" }
+    let e = zero_padded(d.ranges[range.to_u64()].group, 3u64)
+    "L$l E$e N$n"
+}
+
+fn zero_padded(n: u32, width: u64) -> str {
+    let digits = "$n"
+    if digits.len() >= width { return digits }
+    let zeros = "0".repeat(width - digits.len())
+    "$zeros$digits"
+}
+
+fn parse_layer_specs(specs: std.json.Value) -> Vec<LayerSpec> fails { DescriptorError } {
+    let out: Vec<LayerSpec> = Vec.new()
+    for i in 0..specs.len() {
+        let path = "topology.layer_specs[$i]"
+        let spec = element(specs, i, path)?
+        if !spec.is_object() { fail DescriptorError.Invalid { path, why: "expected object" } }
+        let kind_list = list_member(spec, path, "kinds")?
+        let mlp_width = u32_member(spec, path, "mlp_width")?
+        let experts = u32_member(spec, path, "experts")?
+        let expert_width = u32_member(spec, path, "expert_width")?
+        let activation = str_member(spec, path, "activation")?
+        no_unknown(spec, path, ["kinds", "mlp_width", "experts", "expert_width", "activation"])?
+        let kinds: Vec<str> = Vec.new()
+        for j in 0..kind_list.len() {
+            let kind_path = "$path.kinds[$j]"
+            kinds.push(as_text(element(kind_list, j, kind_path)?, kind_path)?)
+        }
+        out.push(LayerSpec { kinds, mlp_width, experts, expert_width, activation })
+    }
+    out
+}
+
+fn parse_ranges(
+    list: std.json.Value,
+    layers: u32,
+    neuron_count: u64,
+) -> Vec<Range> fails { DescriptorError } {
+    let out: Vec<Range> = Vec.new()
+    let next_id = 0u64
+    let previous_layer = 0u32
+    let previous_group = 0u32
+    for i in 0..list.len() {
+        let path = "addressing.ranges[$i]"
+        let item = element(list, i, path)?
+        if !item.is_object() { fail DescriptorError.Invalid { path, why: "expected object" } }
+        let kind = str_member(item, path, "kind")?
+        let layer = u64_member(item, path, "layer")?
+        let group = u64_member(item, path, "group")?
+        let count = u64_member(item, path, "count")?
+        let id_base = u64_member(item, path, "id_base")?
+        no_unknown(item, path, ["kind", "layer", "group", "count", "id_base"])?
+        if id_base != next_id || count == 0u64 {
+            fail DescriptorError.Invalid {
+                path, why: "ranges must be contiguous from 0 with positive counts",
+            }
+        }
+        if layer >= layers.to_u64() {
+            fail DescriptorError.Invalid { path: "$path.layer", why: "out of range" }
+        }
+        let layer32 = layer.to_u32()
+        let group32 = narrow(group, "$path.group")?
+        if layer32 < previous_layer || (layer32 == previous_layer && group32 < previous_group) {
+            fail DescriptorError.Invalid { path, why: "ranges must be sorted by layer then group" }
+        }
+        previous_layer = layer32
+        previous_group = group32
+        // id_base and count are both below 2^53, so this cannot overflow.
+        next_id = id_base + count
+        if next_id > MAX_U32 {
+            fail DescriptorError.Invalid {
+                path: "addressing.neuron_count", why: "neuron ids must fit u32",
+            }
+        }
+        out.push(Range {
+            kind, layer: layer32, group: group32, count: count.to_u32(), id_base: id_base.to_u32(),
+        })
+    }
+    if next_id != neuron_count {
+        fail DescriptorError.Invalid {
+            path: "addressing.neuron_count", why: "does not equal the sum of range counts",
+        }
+    }
+    out
+}
+
+fn parse_sites(list: std.json.Value) -> Vec<str> fails { DescriptorError } {
+    let out: Vec<str> = Vec.new()
+    for i in 0..list.len() {
+        let path = "sites[$i]"
+        let site = as_text(element(list, i, path)?, path)?
+        match site {
+            "resid_pre" | "resid_post" | "mlp_in" | "mlp_act" | "mlp_out" | "attn_pattern"
+            | "router_logits" => out.push(site),
+            _ => fail DescriptorError.Invalid { path, why: "unknown site name" },
+        }
+    }
+    out
+}
+
+fn check_canonical(v: std.json.Value) fails { DescriptorError } {
+    try {
+        let _bytes = canonical_json(v)?
+    } catch {
+        NotCanonical { why } => {
+            // canonical_json names no path; find the offender for the message.
+            locate_bad_value(v, "$", 0u64)?
+            fail DescriptorError.Json { why }
+        }
+    }
+}
+
+fn locate_bad_value(v: std.json.Value, path: str, depth: u64) fails { DescriptorError } {
+    if depth > 64u64 {
+        fail DescriptorError.Invalid { path: path.clone(), why: "nested deeper than 64" }
+    }
+    match v {
+        .Number { .. } => {
+            if (try canonical_json(v)).is_err() {
+                fail DescriptorError.Invalid {
+                    path: path.clone(), why: "not an integer in 0..2^53-1",
+                }
+            }
+        }
+        .List { items } => {
+            for i in 0..items.len() { locate_bad_value(items[i], "$path[$i]", depth + 1u64)? }
+        }
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let key = keys[i].clone()
+                locate_bad_value(values[i], "$path.$key", depth + 1u64)?
+            }
+        }
+        .Null | .Bool { .. } | .Str { .. } => {}
+    }
+}
+
+fn joined(prefix: str, name: str) -> str {
+    if prefix == "" { return name.clone() }
+    "$prefix.$name"
+}
+
+fn member(obj: std.json.Value, prefix: str, name: str) -> std.json.Value fails { DescriptorError } {
+    let .Some(found) = obj.get_view(name) else {
+        fail DescriptorError.Missing { path: joined(prefix, name) }
+    }
+    found.to_owned()
+}
+
+fn element(list: std.json.Value, i: u64, path: str) -> std.json.Value fails { DescriptorError } {
+    let .Some(found) = list.at_view(i) else {
+        fail DescriptorError.Missing { path: path.clone() }
+    }
+    found.to_owned()
+}
+
+fn as_text(v: std.json.Value, path: str) -> str fails { DescriptorError } {
+    let .Some(text) = v.as_str() else {
+        fail DescriptorError.Invalid { path: path.clone(), why: "expected string" }
+    }
+    text
+}
+
+fn str_member(obj: std.json.Value, prefix: str, name: str) -> str fails { DescriptorError } {
+    as_text(member(obj, prefix, name)?, joined(prefix, name))?
+}
+
+fn u64_member(obj: std.json.Value, prefix: str, name: str) -> u64 fails { DescriptorError } {
+    let v = member(obj, prefix, name)?
+    if !v.is_number() {
+        fail DescriptorError.Invalid { path: joined(prefix, name), why: "expected integer" }
+    }
+    // check_canonical has run, so the only number as_u64 refuses is -0, which reads as 0.
+    v.as_u64() ?? 0u64
+}
+
+fn u32_member(obj: std.json.Value, prefix: str, name: str) -> u32 fails { DescriptorError } {
+    narrow(u64_member(obj, prefix, name)?, joined(prefix, name))?
+}
+
+fn narrow(n: u64, path: str) -> u32 fails { DescriptorError } {
+    if n > MAX_U32 { fail DescriptorError.Invalid { path: path.clone(), why: "does not fit u32" } }
+    n.to_u32()
+}
+
+fn object_member(obj: std.json.Value, prefix: str, name: str) -> std.json.Value fails { DescriptorError } {
+    let v = member(obj, prefix, name)?
+    if !v.is_object() {
+        fail DescriptorError.Invalid { path: joined(prefix, name), why: "expected object" }
+    }
+    v
+}
+
+fn list_member(obj: std.json.Value, prefix: str, name: str) -> std.json.Value fails { DescriptorError } {
+    let v = member(obj, prefix, name)?
+    if !v.is_array() {
+        fail DescriptorError.Invalid { path: joined(prefix, name), why: "expected array" }
+    }
+    v
+}
+
+/// Refuses the alphabetically first member of `obj` that is not in `known`, as the reference does.
+fn no_unknown(obj: std.json.Value, prefix: str, known: [str]) fails { DescriptorError } {
+    let unknown: Vec<str> = Vec.new()
+    match obj {
+        .Object { keys, .. } => {
+            for i in 0..keys.len() {
+                let is_known = false
+                for k in 0..known.len() {
+                    if keys[i] == known[k] { is_known = true }
+                }
+                if !is_known { unknown.push(keys[i].clone()) }
+            }
+        }
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => {}
+    }
+    if unknown.len() == 0u64 { return }
+    unknown.sort()
+    fail DescriptorError.Invalid { path: joined(prefix, unknown[0]), why: "unknown member" }
+}
+
+fn is_major_1(schema: str) -> bool {
+    if schema == "nx.descriptor/1" { return true }
+    let prefix = "nx.descriptor/1."
+    if !std.text.starts_with(schema, prefix) { return false }
+    let bytes = std.bytes.of_str(schema)
+    let start = prefix.len()
+    if bytes.len() == start { return false }
+    if bytes[start] == '0' && bytes.len() > start + 1u64 { return false }
+    for i in start..bytes.len() {
+        if bytes[i] < '0' || bytes[i] > '9' { return false }
+    }
+    true
+}
+
+fn check_lower_hex(s: str, length: u64, path: str) fails { DescriptorError } {
+    let bytes = std.bytes.of_str(s)
+    let ok = bytes.len() == length
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { ok = false }
+    }
+    if !ok { fail DescriptorError.Invalid { path: path.clone(), why: "expected lowercase hex" } }
+}
+
+/// `base_model` and `variant` become directory names: `[a-z0-9][a-z0-9._-]{0,63}`.
+fn check_path_component(s: str, path: str) fails { DescriptorError } {
+    let bytes = std.bytes.of_str(s)
+    let ok = bytes.len() >= 1u64 && bytes.len() <= 64u64
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        let is_alnum = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        let is_punct = c == '.' || c == '_' || c == '-'
+        if !(is_alnum || (i > 0u64 && is_punct)) { ok = false }
+    }
+    if !ok {
+        fail DescriptorError.Invalid {
+            path: path.clone(), why: "expected [a-z0-9][a-z0-9._-]{0,63}",
+        }
+    }
+}
+
+fn without_member(v: std.json.Value, name: str) -> std.json.Value {
+    match v {
+        .Object { keys, values } => {
+            let out = std.json.object()
+            for i in 0..keys.len() {
+                if keys[i] != name { out.push(keys[i], values[i]) }
+            }
+            out.finish()
+        }
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => v.clone(),
+    }
+}
+
+fn without_meta_hash(v: std.json.Value) -> std.json.Value {
+    match v {
+        .Object { keys, values } => {
+            let out = std.json.object()
+            for i in 0..keys.len() {
+                if keys[i] == "meta" {
+                    out.push(keys[i], without_member(values[i], "hash"))
+                } else {
+                    out.push(keys[i], values[i])
+                }
+            }
+            out.finish()
+        }
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => v.clone(),
+    }
+}

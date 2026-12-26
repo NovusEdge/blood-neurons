@@ -1,0 +1,122 @@
+namespace nx.formats
+
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read("specs/fixtures/$path")?
+}
+
+/// What `parse_safetensors` says about `b`.
+fn verdict(b: [u8]) -> str {
+    try {
+        let _f = parse_safetensors(b)?
+        "accepted"
+    } catch {
+        SafeError.Header { .. } => "header",
+        SafeError.Bounds { name } => "bounds $name",
+        SafeError.DType { name } => "dtype $name",
+        SafeError.Missing { name } => "missing $name",
+    }
+}
+
+/// A file with the given JSON header followed by `data_len` zero bytes.
+fn file_with(header: str, data_len: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u64_le(header.len())
+    out.push_str(header)
+    for _ in 0..data_len { out.push_byte(0u8) }
+    out.into_vec()
+}
+
+test "values and metadata written by the safetensors library read back" {
+    provide { std.sys.Host } {
+        let b = read_file("safetensors/a.safetensors")?
+        let f = parse_safetensors(b)?
+        let xy = f.f32s(b, "xy")?
+        assert xy.len() == 6u64
+        for i in 0..6u64 { assert xy[i] == i.to_f32() }
+        let cell = f.u32s(b, "cell")?
+        assert cell.len() == 3u64 && cell[0u64] == 7u32 && cell[1u64] == 8u32 && cell[2u64] == 9u32
+        assert (f.meta("grid") ?? "") == "4x2"
+        assert f.meta("method").is_none()
+    }
+}
+
+test "F16 and BF16 widen to f32" {
+    provide { std.sys.Host } {
+        let b = read_file("safetensors/half.safetensors")?
+        let f = parse_safetensors(b)?
+        let h = f.f32s(b, "h")?
+        assert h.len() == 2u64 && h[0u64] == 1.5f32 && h[1u64] == -2.0f32
+        let bf = f.f32s(b, "b")?
+        assert bf.len() == 2u64 && bf[0u64] == 1.0f32 && bf[1u64] == 3.0f32
+    }
+}
+
+test "F16 subnormals, infinities and signed zero" {
+    // Little-endian halves with the f32 bits IEEE 754 assigns them.
+    let halves = [0x0001u16, 0x03ffu16, 0x0400u16, 0x7bffu16, 0xfc00u16, 0x8000u16, 0x8001u16]
+    let want = [
+        0x3380_0000u32, 0x387f_c000u32, 0x3880_0000u32, 0x477f_e000u32, 0xff80_0000u32,
+        0x8000_0000u32, 0xb380_0000u32,
+    ]
+    let out = std.bytes.Bytes.new()
+    let header = "{\"h\":{\"dtype\":\"F16\",\"shape\":[7],\"data_offsets\":[0,14]}}"
+    out.push_u64_le(header.len())
+    out.push_str(header)
+    for i in 0..halves.len() { out.push_u16_le(halves[i]) }
+    let b = out.into_vec()
+    let got = parse_safetensors(b)?.f32s(b, "h")?
+    for i in 0..want.len() { assert std.f32.to_bits(got[i]) == want[i] }
+}
+
+test "damaged files are refused" {
+    provide { std.sys.Host } {
+        assert verdict(read_file("safetensors/overlap.safetensors")?) == "bounds cell"
+        let short = verdict(read_file("safetensors/short.safetensors")?)
+        assert std.text.starts_with(short, "bounds ")
+        assert verdict(read_file("safetensors/hugeheader.safetensors")?) == "header"
+    }
+}
+
+test "headers that lie about the data are refused" {
+    // Shape and offsets disagree.
+    let wrong_size = file_with("{\"t\":{\"dtype\":\"F32\",\"shape\":[3],\"data_offsets\":[0,8]}}", 8u64)
+    assert verdict(wrong_size) == "bounds t"
+    // 2^62 * 4 bytes wraps to 0 in u64 arithmetic.
+    let wraps = file_with(
+        "{\"t\":{\"dtype\":\"F32\",\"shape\":[4611686018427387904],\"data_offsets\":[0,0]}}",
+        0u64,
+    )
+    assert verdict(wraps) == "bounds t"
+    let unknown = file_with("{\"t\":{\"dtype\":\"F64\",\"shape\":[1],\"data_offsets\":[0,8]}}", 8u64)
+    assert verdict(unknown) == "dtype t"
+    let cut = std.bytes.of_str("abc")
+    assert verdict(cut) == "header"
+}
+
+test "a tensor is not read as a type it does not hold" {
+    provide { std.sys.Host } {
+        let b = read_file("safetensors/a.safetensors")?
+        let f = parse_safetensors(b)?
+        assert (try f.f32s(b, "cell")).is_err()
+        assert (try f.u32s(b, "xy")).is_err()
+        assert (try f.f32s(b, "nope")).is_err()
+        // A buffer shorter than the parsed one must fail, not trap.
+        let header_only = b[0u64..f.data_start]
+        assert (try f.f32s(header_only, "xy")).is_err()
+        assert (try f.u32s(header_only, "cell")).is_err()
+    }
+}
+
+test "the tiny dataset layout holds the generator's grid" {
+    provide { std.sys.Host } {
+        let b = read_file("dataset/tiny/arrays/layout/L00.safetensors")?
+        let f = parse_safetensors(b)?
+        let xy = f.f32s(b, "xy")?
+        assert xy.len() == 16u64
+        for i in 0..8u64 {
+            assert xy[i * 2u64] == ((i % 4u64).to_f32() + 0.5f32) / 4.0f32
+            assert xy[i * 2u64 + 1u64] == ((i / 4u64).to_f32() + 0.5f32) / 2.0f32
+        }
+        assert (f.meta("grid") ?? "") == "4x2"
+    }
+}
