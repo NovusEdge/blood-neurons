@@ -1,0 +1,269 @@
+namespace nx.app
+
+/// A command is `{"<variant>": {<fields of Command>}}`. `path` is `Variant.field`.
+@derive(Show)
+pub struct CommandJsonError { path: str, why: str }
+
+/// A non-finite float becomes `null`, which `command_from_json` refuses.
+pub fn command_to_json(c: Command) -> std.json.Value {
+    let fields = Fields.new()
+    let name = match c {
+        .OpenPack { url } => {
+            fields.text("url", url)
+            "OpenPack"
+        }
+        .Resize { w, h } => {
+            fields.uint("w", w)
+            fields.uint("h", h)
+            "Resize"
+        }
+        .SetCamera { cam } => {
+            fields.put("cam", camera_to_json(cam))
+            "SetCamera"
+        }
+        .Orbit { dyaw, dpitch } => {
+            fields.float("dyaw", dyaw)
+            fields.float("dpitch", dpitch)
+            "Orbit"
+        }
+        .Zoom { factor } => {
+            fields.float("factor", factor)
+            "Zoom"
+        }
+        .FlyToLayer { layer } => {
+            fields.uint("layer", layer)
+            "FlyToLayer"
+        }
+        .FlyToNeuron { id } => {
+            fields.uint("id", id)
+            "FlyToNeuron"
+        }
+        .Home => "Home",
+        .Hover { id } => {
+            fields.optional("id", id)
+            "Hover"
+        }
+        .Select { id } => {
+            fields.optional("id", id)
+            "Select"
+        }
+        .PointerAt { x, y } => {
+            fields.float("x", x)
+            fields.float("y", y)
+            "PointerAt"
+        }
+        .SetLens { lens } => {
+            fields.uint("lens", lens)
+            "SetLens"
+        }
+        .SetMode { mode } => {
+            fields.text("mode", match mode { .Plain => "Plain", .Supported => "Supported" })
+            "SetMode"
+        }
+        .Search { query } => {
+            fields.text("query", query)
+            "Search"
+        }
+        .ClearSearch => "ClearSearch",
+        .ConnectRecorded { url } => {
+            fields.text("url", url)
+            "ConnectRecorded"
+        }
+        .RunRecordedRead => "RunRecordedRead",
+    }
+    let command = Fields.new()
+    command.put(name, fields.object())
+    command.object()
+}
+
+pub fn command_from_json(v: std.json.Value) -> Command fails { CommandJsonError } {
+    if !v.is_object() || v.len() != 1u64 { fail bad("", "a command is an object with one member") }
+    let std.json.Value.Object { keys, values } = v else { fail bad("", "a command is an object") }
+    let name = keys[0u64].clone()
+    let body = values[0u64].clone()
+    match name {
+        "OpenPack" => {
+            only(body, name, ["url"])?
+            Command.OpenPack { url: text_at(body, name, "url")? }
+        }
+        "Resize" => {
+            only(body, name, ["w", "h"])?
+            Command.Resize { w: uint_at(body, name, "w")?, h: uint_at(body, name, "h")? }
+        }
+        "SetCamera" => {
+            only(body, name, ["cam"])?
+            Command.SetCamera { cam: camera_from_json(member(body, name, "cam")?, join(name, "cam"))? }
+        }
+        "Orbit" => {
+            only(body, name, ["dyaw", "dpitch"])?
+            Command.Orbit { dyaw: float_at(body, name, "dyaw")?, dpitch: float_at(body, name, "dpitch")? }
+        }
+        "Zoom" => {
+            only(body, name, ["factor"])?
+            Command.Zoom { factor: float_at(body, name, "factor")? }
+        }
+        "FlyToLayer" => {
+            only(body, name, ["layer"])?
+            Command.FlyToLayer { layer: uint_at(body, name, "layer")? }
+        }
+        "FlyToNeuron" => {
+            only(body, name, ["id"])?
+            Command.FlyToNeuron { id: uint_at(body, name, "id")? }
+        }
+        "Home" => {
+            only(body, name, [])?
+            Command.Home
+        }
+        "Hover" => {
+            only(body, name, ["id"])?
+            Command.Hover { id: optional_at(body, name, "id")? }
+        }
+        "Select" => {
+            only(body, name, ["id"])?
+            Command.Select { id: optional_at(body, name, "id")? }
+        }
+        "PointerAt" => {
+            only(body, name, ["x", "y"])?
+            Command.PointerAt { x: float_at(body, name, "x")?, y: float_at(body, name, "y")? }
+        }
+        "SetLens" => {
+            only(body, name, ["lens"])?
+            Command.SetLens { lens: uint_at(body, name, "lens")? }
+        }
+        "SetMode" => {
+            only(body, name, ["mode"])?
+            let mode = match text_at(body, name, "mode")? {
+                "Plain" => Mode.Plain,
+                "Supported" => Mode.Supported,
+                _ => fail bad(join(name, "mode"), "expected \"Plain\" or \"Supported\""),
+            }
+            Command.SetMode { mode }
+        }
+        "Search" => {
+            only(body, name, ["query"])?
+            Command.Search { query: text_at(body, name, "query")? }
+        }
+        "ClearSearch" => {
+            only(body, name, [])?
+            Command.ClearSearch
+        }
+        "ConnectRecorded" => {
+            only(body, name, ["url"])?
+            Command.ConnectRecorded { url: text_at(body, name, "url")? }
+        }
+        "RunRecordedRead" => {
+            only(body, name, [])?
+            Command.RunRecordedRead
+        }
+        _ => fail bad(name, "unknown command"),
+    }
+}
+
+fn camera_to_json(cam: nx.render.Camera) -> std.json.Value {
+    let target = Fields.new()
+    target.float("x", cam.target.x)
+    target.float("y", cam.target.y)
+    target.float("z", cam.target.z)
+    let fields = Fields.new()
+    fields.put("target", target.object())
+    fields.float("distance", cam.distance)
+    fields.float("yaw", cam.yaw)
+    fields.float("pitch", cam.pitch)
+    fields.float("fov_deg", cam.fov_deg)
+    fields.object()
+}
+
+fn camera_from_json(v: std.json.Value, path: str) -> nx.render.Camera fails { CommandJsonError } {
+    only(v, path, ["target", "distance", "yaw", "pitch", "fov_deg"])?
+    let target = member(v, path, "target")?
+    let target_path = join(path, "target")
+    only(target, target_path, ["x", "y", "z"])?
+    nx.render.Camera {
+        target: nx.render.Vec3 {
+            x: float_at(target, target_path, "x")?,
+            y: float_at(target, target_path, "y")?,
+            z: float_at(target, target_path, "z")?,
+        },
+        distance: float_at(v, path, "distance")?,
+        yaw: float_at(v, path, "yaw")?,
+        pitch: float_at(v, path, "pitch")?,
+        fov_deg: float_at(v, path, "fov_deg")?,
+    }
+}
+
+struct Fields { keys: buf<str>, values: buf<std.json.Value> }
+
+fn Fields.new() -> Fields { Fields { keys: std.buf.new(), values: std.buf.new() } }
+
+fn Fields.put(mut f: Fields, key: str, move value: std.json.Value) {
+    std.buf.push(mut f.keys, key.clone())
+    std.buf.push(mut f.values, move value)
+}
+
+fn Fields.text(mut f: Fields, key: str, value: str) { f.put(key, std.json.Value.Str { value: value.clone() }) }
+
+fn Fields.uint(mut f: Fields, key: str, value: u32) { f.put(key, std.json.Value.from_u64(value.to_u64())) }
+
+// Widening to f64 is exact and f64 text round-trips, so the f32 comes back bit for bit.
+fn Fields.float(mut f: Fields, key: str, value: f32) { f.put(key, std.json.Value.from_f64(value.to_f64())) }
+
+fn Fields.optional(mut f: Fields, key: str, value: Option<u32>) {
+    match value {
+        .Some(n) => f.uint(key, n),
+        .None => f.put(key, std.json.Value.Null),
+    }
+}
+
+fn Fields.object(move f: Fields) -> std.json.Value { std.json.Value.Object { keys: f.keys, values: f.values } }
+
+fn bad(path: str, why: str) -> CommandJsonError { CommandJsonError { path: path.clone(), why: why.clone() } }
+
+fn join(path: str, key: str) -> str {
+    if path.is_empty() { return key.clone() }
+    "$path.$key"
+}
+
+/// Refuses members outside `allowed`, so a misspelt field is not silently ignored.
+fn only(v: std.json.Value, path: str, allowed: [str]) fails { CommandJsonError } {
+    let std.json.Value.Object { keys, .. } = v else { fail bad(path, "expected an object") }
+    for i in 0..std.buf.len(keys) {
+        let known = false
+        for j in 0..allowed.len() {
+            if allowed[j] == keys[i] { known = true }
+        }
+        if !known { fail bad(join(path, keys[i]), "unknown field") }
+    }
+}
+
+fn member(v: std.json.Value, path: str, key: str) -> std.json.Value fails { CommandJsonError } {
+    let .Some(found) = v.get_view(key) else { fail bad(join(path, key), "missing") }
+    found.to_owned()
+}
+
+fn text_at(v: std.json.Value, path: str, key: str) -> str fails { CommandJsonError } {
+    let .Some(s) = member(v, path, key)?.as_str() else { fail bad(join(path, key), "expected a string") }
+    s
+}
+
+fn uint_at(v: std.json.Value, path: str, key: str) -> u32 fails { CommandJsonError } {
+    uint_value(member(v, path, key)?, join(path, key))?
+}
+
+fn uint_value(v: std.json.Value, path: str) -> u32 fails { CommandJsonError } {
+    let .Some(n) = v.as_u64() else { fail bad(path, "expected an unsigned integer") }
+    if n > std.u32.MAX.to_u64() { fail bad(path, "out of range") }
+    n.to_u32()
+}
+
+fn optional_at(v: std.json.Value, path: str, key: str) -> Option<u32> fails { CommandJsonError } {
+    let found = member(v, path, key)?
+    if found.is_null() { return .None }
+    .Some(uint_value(found, join(path, key))?)
+}
+
+fn float_at(v: std.json.Value, path: str, key: str) -> f32 fails { CommandJsonError } {
+    let .Some(n) = member(v, path, key)?.as_f64() else { fail bad(join(path, key), "expected a number") }
+    let narrow = n.to_f32()
+    if !std.f32.is_finite(narrow) { fail bad(join(path, key), "out of range for f32") }
+    narrow
+}
