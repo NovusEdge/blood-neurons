@@ -1,0 +1,152 @@
+namespace nx.engine
+
+fn sample() -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read("specs/fixtures/engine/read_topk.nxr")?
+}
+
+fn sentence_read(id: u64) -> Vec<u8> {
+    read_topk_request(id, "mlp_act", 16u64, "The cat sat on the mat.")
+}
+
+fn is_not_recorded(mut engine: Recorded, request: [u8]) -> bool {
+    match try engine.request(request) {
+        .Err(.NotRecorded) => true,
+        _ => false,
+    }
+}
+
+fn is_bad_recording(b: [u8]) -> bool {
+    match try Recorded.open(b) {
+        .Err(.BadRecording { .. }) => true,
+        _ => false,
+    }
+}
+
+test "replays the sample with the live ids, each request once" {
+    provide { std.sys.Host } {
+        let engine = Recorded.open(sample()?.view_of())?
+        let hello = engine.request(hello_request(41u64).view_of())?
+        assert hello.len() == 1u64
+        assert response_id(hello[0u64].view_of())? == 41u64
+        assert decode_hello(hello[0u64].view_of())?.descriptor.neuron_count == 294_912u32
+
+        let read = engine.request(sentence_read(42u64).view_of())?
+        assert read.len() == 1u64
+        assert response_id(read[0u64].view_of())? == 42u64
+        let top = decode_topk(read[0u64].view_of())?
+        assert top.positions == 7u64 && top.k == 16u64
+        assert top.neurons.len() == 112u64 && top.values.len() == 112u64
+        for id in top.neurons { assert id < 294_912u32 }
+        // As `engine_msgs.untensor` reads the file.
+        assert top.tokens[0u64] == 70355u32 && top.tokens[6u64] == 53180u32
+        assert top.neurons[0u64] == 185874u32 && top.neurons[2u64] == 152398u32
+        assert top.neurons[111u64] == 224755u32
+        assert top.values[0u64] == 6.858534336090088f64.to_f32()
+        assert top.values[111u64] == 0.4085712432861328f64.to_f32()
+
+        assert is_not_recorded(mut engine, sentence_read(43u64).view_of())
+    }
+}
+
+test "another prompt is not recorded" {
+    provide { std.sys.Host } {
+        let engine = Recorded.open(sample()?.view_of())?
+        let other = read_topk_request(1u64, "mlp_act", 16u64, "The cat sat on the mat!")
+        assert is_not_recorded(mut engine, other.view_of())
+    }
+}
+
+// Another client may order its keys differently and use wider integers.
+test "matching ignores key order and integer width" {
+    provide { std.sys.Host } {
+        let engine = Recorded.open(sample()?.view_of())?
+        let w = msgpack.Writer.new()
+        w.write_map_len(3u32)
+        w.write_str("v")?
+        // uint 64 form of 1, which the writer would shorten.
+        w.write_raw_bytes([0xcfu8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8])
+        w.write_str("op")?
+        w.write_str("hello")?
+        w.write_str("id")?
+        w.write_uint64(9u64)
+        let answers = engine.request(w.finish().view_of())?
+        assert response_id(answers[0u64].view_of())? == 9u64
+    }
+}
+
+fn record(mut out: std.bytes.Bytes, direction: u8, message: [u8]) {
+    out.push_byte(direction)
+    out.push_u32_le(message.len().to_u32())
+    out.push_bytes(message)
+}
+
+fn reply(id: u64, mark: u64) -> Vec<u8> fails { msgpack.Error } {
+    let w = msgpack.Writer.new()
+    w.write_map_len(2u32)
+    w.write_str("id")?
+    w.write_uint64(id)
+    w.write_str("mark")?
+    w.write_uint64(mark)
+    w.finish()
+}
+
+fn marks(mut engine: Recorded, request: [u8]) -> Vec<u64> fails { EngineError, msgpack.Error } {
+    let out: Vec<u64> = Vec.new()
+    for response in engine.request(request)? {
+        out.push(uint_of(msgpack.decode_value(response.view_of())?, "mark")?)
+    }
+    out
+}
+
+// specs/engine-api.md 9: responses may interleave with later requests, and `id` says whose
+// they are.
+test "interleaved responses go to the request with their id" {
+    let file = std.bytes.Bytes.new()
+    file.push_str("NXR1")
+    record(mut file, 0u8, hello_request(1u64).view_of())
+    record(mut file, 0u8, sentence_read(2u64).view_of())
+    record(mut file, 1u8, reply(2u64, 20u64)?.view_of())
+    record(mut file, 1u8, reply(1u64, 10u64)?.view_of())
+    record(mut file, 1u8, reply(2u64, 21u64)?.view_of())
+    // The id of an answered request is used again.
+    record(mut file, 0u8, read_topk_request(1u64, "mlp_act", 1u64, "x").view_of())
+    record(mut file, 1u8, reply(1u64, 30u64)?.view_of())
+    let engine = Recorded.open(file.view_of())?
+
+    let second = marks(mut engine, sentence_read(5u64).view_of())?
+    assert second.len() == 2u64 && second[0u64] == 20u64 && second[1u64] == 21u64
+    let first = marks(mut engine, hello_request(6u64).view_of())?
+    assert first.len() == 1u64 && first[0u64] == 10u64
+    let third = marks(mut engine, read_topk_request(7u64, "mlp_act", 1u64, "x").view_of())?
+    assert third.len() == 1u64 && third[0u64] == 30u64
+}
+
+test "ack is dropped and cancel succeeds" {
+    let engine = Recorded.open(std.bytes.of_str("NXR1"))?
+    let w = msgpack.Writer.new()
+    w.write_map_len(2u32)
+    w.write_str("id")?
+    w.write_uint64(4u64)
+    w.write_str("op")?
+    w.write_str("ack")?
+    assert engine.request(w.finish().view_of())?.len() == 0u64
+
+    let c = msgpack.Writer.new()
+    c.write_map_len(2u32)
+    c.write_str("id")?
+    c.write_uint64(5u64)
+    c.write_str("op")?
+    c.write_str("cancel")?
+    let answer = engine.request(c.finish().view_of())?
+    assert response_id(answer[0u64].view_of())? == 5u64
+}
+
+test "damaged recordings are refused" {
+    provide { std.sys.Host } {
+        let file = sample()?
+        // Inside the last record's body, then inside the first record's header.
+        assert is_bad_recording(file[0u64..file.len() - 3u64])
+        assert is_bad_recording(file[0u64..7u64])
+        assert is_bad_recording(file[1u64..file.len()])
+    }
+}

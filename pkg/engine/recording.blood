@@ -1,0 +1,27 @@
+namespace nx.engine
+
+/// One record of an `.nxr` file: `direction` 0 is a request, 1 a response or event.
+struct Record { direction: u8, message: Vec<u8> }
+
+fn parse_recording(b: [u8]) -> Vec<Record> fails { EngineError } {
+    if b.len() < 4u64 || !std.bytes.eq(b[0u64..4u64], std.bytes.of_str("NXR1")) {
+        fail EngineError.BadRecording { why: "not an NXR1 recording" }
+    }
+    let records: Vec<Record> = Vec.new()
+    let at = 4u64
+    try {
+        while at < b.len() {
+            let direction = nx.formats.read_u8(b, at)?
+            if direction > 1u8 { fail EngineError.BadRecording { why: "unknown direction" } }
+            let length = nx.formats.read_u32(b, at + 1u64)?.to_u64()
+            at += 5u64
+            if length > b.len() - at { fail EngineError.BadRecording { why: "truncated record" } }
+            records.push(Record { direction, message: b[at..at + length].to_vec() })
+            at += length
+        }
+    } catch {
+        nx.formats.Truncated { .. } => fail EngineError.BadRecording { why: "truncated record header" },
+        _ => ?,
+    }
+    records
+}

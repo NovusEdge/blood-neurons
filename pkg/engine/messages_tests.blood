@@ -1,0 +1,179 @@
+namespace nx.engine
+
+fn fixture(rel: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read(rel)?
+}
+
+/// Message `n` of a sample recording, as Python wrote it.
+fn recorded_message(name: str, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, EngineError } {
+    let records = parse_recording(fixture("specs/fixtures/engine/$name")?.view_of())?
+    records[n].message.clone()
+}
+
+fn is_decode_error(e: EngineError) -> bool {
+    match e {
+        .Decode { .. } => true,
+        _ => false,
+    }
+}
+
+fn hello_fails_to_decode(b: [u8]) -> bool {
+    match try decode_hello(b) {
+        .Err(e) => is_decode_error(e),
+        .Ok(_) => false,
+    }
+}
+
+fn topk_fails_to_decode(b: [u8]) -> bool {
+    match try decode_topk(b) {
+        .Err(e) => is_decode_error(e),
+        .Ok(_) => false,
+    }
+}
+
+fn topk_response(neurons_shape: [u32], values_shape: [u32]) -> Vec<u8> fails { msgpack.Error } {
+    let w = msgpack.Writer.new()
+    w.write_map_len(4u32)
+    w.write_str("v")?
+    w.write_uint64(1u64)
+    w.write_str("id")?
+    w.write_uint64(2u64)
+    w.write_str("ok")?
+    w.write_bool(true)
+    w.write_str("result")?
+    w.write_map_len(3u32)
+    w.write_str("tokens")?
+    w.write_array_len(1u32)
+    w.write_uint64(5u64)
+    write_tensor(mut w, "neurons", "u32", neurons_shape)?
+    write_tensor(mut w, "values", "f32", values_shape)?
+    w.finish()
+}
+
+/// A tensor with 8 bytes of data, whatever `shape` claims.
+fn write_tensor(mut w: msgpack.Writer, key: str, dtype: str, shape: [u32]) fails { msgpack.Error } {
+    w.write_str(key)?
+    w.write_map_len(3u32)
+    w.write_str("dtype")?
+    w.write_str(dtype)?
+    w.write_str("shape")?
+    w.write_array_len(shape.len().to_u32())
+    for side in shape { w.write_uint64(side.to_u64()) }
+    w.write_str("data")?
+    w.write_bin([1u8, 0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8])?
+}
+
+test "hello request" {
+    let m = msgpack.decode_value(hello_request(7u64).view_of())?
+    assert uint_of(m, "v")? == 1u64
+    assert uint_of(m, "id")? == 7u64
+    assert str_of(m, "op")? == "hello"
+}
+
+test "read request" {
+    let m = msgpack.decode_value(read_topk_request(8u64, "mlp_act", 16u64, "hi").view_of())?
+    let reducer = field(m, "reducer")?
+    assert str_of(reducer, "kind")? == "topk"
+    assert uint_of(reducer, "k")? == 16u64
+    assert str_of(field(m, "prompt")?, "text")? == "hi"
+}
+
+// The Python recorder sorts keys, so equal requests are equal byte for byte.
+test "requests are the bytes the Python reference writes" {
+    provide { std.sys.Host } {
+        let hello = recorded_message("read_topk.nxr", 0u64)?
+        assert std.bytes.eq(hello_request(1u64).view_of(), hello.view_of())
+        let read = recorded_message("read_topk.nxr", 2u64)?
+        let ours = read_topk_request(2u64, "mlp_act", 16u64, "The cat sat on the mat.")
+        assert std.bytes.eq(ours.view_of(), read.view_of())
+    }
+}
+
+test "hello from the exact recording" {
+    provide { std.sys.Host } {
+        let hello = decode_hello(recorded_message("hello_exact.nxr", 1u64)?.view_of())?
+        assert hello.descriptor.neuron_count == 294_912u32
+        let reads = false
+        for op in hello.ops {
+            if op == "read" { reads = true }
+        }
+        assert reads
+        assert hello.engine_name == "synthetic"
+        assert hello.max_batch == 1u64
+        assert hello.max_capture_bytes == 1_048_576u64
+    }
+}
+
+test "hello from a quantized engine is marked on dtype" {
+    provide { std.sys.Host } {
+        let hello = decode_hello(recorded_message("hello_dtype.nxr", 1u64)?.view_of())?
+        assert hello.descriptor.dtype == "q4_k_m"
+        let file = fixture("descriptors/qwen3.5-4b/bf16.json")?
+        let real = nx.formats.parse_descriptor(std.json.Value.parse_bytes(file.view_of())?)?
+        let result = nx.formats.compare(real, hello.descriptor)
+        assert result.kind == .Marked
+        assert result.fields.len() == 1u64 && result.fields[0u64] == "dtype"
+    }
+}
+
+test "a descriptor hash that does not match is refused" {
+    provide { std.sys.Host } {
+        let message = recorded_message("hello_exact.nxr", 1u64)?
+        let decoded = msgpack.decode_value(message.view_of())?
+        let announced = str_of(field(decoded, "result")?, "descriptor_hash")?
+        // The first copy of the hash is the descriptor's own `meta.hash`, the second the
+        // announced one. Sorted keys put `descriptor` before `descriptor_hash`.
+        let needle = std.bytes.of_str(announced)
+        let at = message.len() - needle.len()
+        while !std.bytes.eq(message[at..at + needle.len()], needle) { at -= 1u64 }
+        message[at] = if message[at] == '0' { '1' } else { '0' }
+        assert hello_fails_to_decode(message.view_of())
+    }
+}
+
+test "an error response is Remote" {
+    let w = msgpack.Writer.new()
+    w.write_map_len(4u32)
+    w.write_str("v")?
+    w.write_uint64(1u64)
+    w.write_str("id")?
+    w.write_uint64(3u64)
+    w.write_str("ok")?
+    w.write_bool(false)
+    w.write_str("error")?
+    w.write_map_len(2u32)
+    w.write_str("code")?
+    w.write_str("too_large")?
+    w.write_str("message")?
+    w.write_str("over the limit")?
+    let response = w.finish()
+    assert response_id(response.view_of())? == 3u64
+    let refused = match try decode_topk(response.view_of()) {
+        .Err(.Remote { code, message }) => code == "too_large" && message == "over the limit",
+        _ => false,
+    }
+    assert refused
+}
+
+test "tensor data must match its shape" {
+    let fine = decode_topk(topk_response([1u32, 2u32], [1u32, 2u32])?.view_of())?
+    assert fine.k == 2u64 && fine.neurons[1u64] == 2u32
+    assert topk_fails_to_decode(topk_response([1u32, 3u32], [1u32, 3u32])?.view_of())
+    // The product of these sides overflows u64.
+    let huge = topk_response([0xffff_ffffu32, 0xffff_ffffu32], [1u32, 2u32])?
+    assert topk_fails_to_decode(huge.view_of())
+}
+
+test "duplicate map keys are refused" {
+    let w = msgpack.Writer.new()
+    w.write_map_len(2u32)
+    w.write_str("id")?
+    w.write_uint64(1u64)
+    w.write_str("id")?
+    w.write_uint64(2u64)
+    let refused = match try response_id(w.finish().view_of()) {
+        .Err(e) => is_decode_error(e),
+        .Ok(_) => false,
+    }
+    assert refused
+}

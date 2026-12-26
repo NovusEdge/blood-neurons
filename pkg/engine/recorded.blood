@@ -1,0 +1,155 @@
+namespace nx.engine
+
+struct Exchange {
+    id: u64,
+    request: msgpack.Value,
+    responses: Vec<msgpack.Value>,
+    used: bool,
+}
+
+/// An engine that answers from a recording. One value is one connection, so opening the
+/// recording again replays it from the start.
+pub struct Recorded { exchanges: Vec<Exchange> }
+
+pub fn Recorded.open(b: [u8]) -> Recorded fails { EngineError } {
+    let exchanges: Vec<Exchange> = Vec.new()
+    for record in parse_recording(b)? {
+        let message = decode_recorded(record.message.view_of())?
+        let id = recorded_id(message)?
+        if record.direction == 0u8 {
+            exchanges.push(Exchange { id, request: message, responses: Vec.new(), used: false })
+            continue
+        }
+        // Responses may interleave with later requests, and an id may be reused once answered,
+        // so a response belongs to the latest earlier request with its id.
+        let i = exchanges.len()
+        while i > 0u64 && exchanges[i - 1u64].id != id { i -= 1u64 }
+        if i == 0u64 { fail EngineError.BadRecording { why: "response without a request" } }
+        exchanges[i - 1u64].responses.push(message)
+    }
+    Recorded { exchanges }
+}
+
+/// The recorded responses to `req`, each with `req`'s id. Each recorded request answers once.
+/// `ack` is dropped and `cancel` succeeds without being matched (specs/engine-api.md 9).
+pub fn Recorded.request(mut r: Recorded, req: [u8]) -> Vec<Vec<u8>> fails { EngineError } {
+    let live = decode_message(req)?
+    let id = uint_of(live, "id")?
+    let op = str_of(live, "op")?
+    if op == "ack" { return Vec.new() }
+    if op == "cancel" {
+        let out: Vec<Vec<u8>> = Vec.new()
+        out.push(empty_result(id))
+        return out
+    }
+    for i in 0..r.exchanges.len() {
+        if r.exchanges[i].used || !same_request(r.exchanges[i].request, live) { continue }
+        r.exchanges[i].used = true
+        let out: Vec<Vec<u8>> = Vec.new()
+        for response in r.exchanges[i].responses { out.push(with_id(response, id)?) }
+        return out
+    }
+    fail EngineError.NotRecorded
+}
+
+fn decode_recorded(b: [u8]) -> msgpack.Value fails { EngineError } {
+    try {
+        decode_message(b)?
+    } catch {
+        EngineError.Decode { why } => fail EngineError.BadRecording { why: why.clone() },
+        _ => ?,
+    }
+}
+
+fn recorded_id(message: msgpack.Value) -> u64 fails { EngineError } {
+    let .Some(id) = message.get_view("id") else { fail EngineError.BadRecording { why: "record without an id" } }
+    let .Some(n) = id.as_u64() else { fail EngineError.BadRecording { why: "record without an id" } }
+    n
+}
+
+fn same_request(recorded: msgpack.Value, live: msgpack.Value) -> bool {
+    let .Map(a) = recorded else { return false }
+    let .Map(b) = live else { return false }
+    // Both hold "id", which is not compared.
+    same_map(a, b, true)
+}
+
+/// Key order is free. `decode_message` has refused duplicate keys, so equal lengths plus every
+/// key of `a` found in `b` means equal key sets.
+fn same_map(a: Vec<msgpack.Entry>, b: Vec<msgpack.Entry>, skip_id: bool) -> bool {
+    if a.len() != b.len() { return false }
+    for entry in a {
+        let .Str(key) = entry.key else { return false }
+        if skip_id && key == "id" { continue }
+        let found = false
+        for other in b {
+            if other.key == entry.key {
+                found = same_value(entry.value, other.value)
+                break
+            }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+// The decoder canonicalises integers, so `==` compares them by value whatever their wire width.
+// Floats compare after widening to f64.
+fn same_value(a: msgpack.Value, b: msgpack.Value) -> bool {
+    match a {
+        .F32(_) => same_float(a, b),
+        .F64(_) => same_float(a, b),
+        .Array(items) => {
+            let .Array(others) = b else { return false }
+            if items.len() != others.len() { return false }
+            for i in 0..items.len() {
+                if !same_value(items[i], others[i]) { return false }
+            }
+            true
+        }
+        .Map(entries) => {
+            let .Map(others) = b else { return false }
+            same_map(entries, others, false)
+        }
+        _ => a == b,
+    }
+}
+
+fn same_float(a: msgpack.Value, b: msgpack.Value) -> bool {
+    let .Some(x) = a.as_f64() else { return false }
+    let .Some(y) = b.as_f64() else { return false }
+    x == y
+}
+
+fn with_id(response: msgpack.Value, id: u64) -> Vec<u8> fails { EngineError } {
+    let .Map(entries) = response else { fail EngineError.BadRecording { why: "response is not a map" } }
+    let w = msgpack.Writer.new()
+    try {
+        w.write_map_len(entries.len().to_u32())
+        for entry in entries {
+            w.write_value(entry.key)?
+            if entry.key == .Str("id") {
+                w.write_uint64(id)
+            } else {
+                w.write_value(entry.value)?
+            }
+        }
+    } catch {
+        msgpack.Error { fault, .. } => fail EngineError.BadRecording { why: "cannot re-encode: $fault" },
+    }
+    w.finish()
+}
+
+fn empty_result(id: u64) -> Vec<u8> {
+    let w = msgpack.Writer.new()
+    w.write_map_len(4u32)
+    write_text(mut w, "id")
+    w.write_uint64(id)
+    write_text(mut w, "ok")
+    w.write_bool(true)
+    write_text(mut w, "result")
+    w.write_map_len(0u32)
+    write_text(mut w, "v")
+    w.write_uint64(1u64)
+    w.finish()
+}
