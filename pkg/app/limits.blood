@@ -1,0 +1,19 @@
+namespace nx.app
+
+// Values from the plan's global constraints, until the config file (spec open question q5) exists.
+pub const LINK_WINDOW: u32 = 4u32
+pub const WEB_CACHE_CAP: u64 = 536870912u64
+pub const POINT_BUDGET_NATIVE: u64 = 500000u64
+pub const POINT_BUDGET_WEB: u64 = 150000u64
+pub const MAP_CONCURRENCY: u64 = 4u64
+pub const PUMP_MS: u64 = 16u64
+pub const TICK_MS: u64 = 16u64
+pub const CHUNK_RETRIES: u8 = 1u8
+/// An LRU, so wasm memory stays bounded on long sessions.
+pub const DETAIL_BLOCKS_IN_MEMORY: u64 = 64u64
+/// The upper end of the spec's 7-9M range until the default is decided.
+pub const NEURON_CAP: u64 = 9000000u64
+/// A drag that ends within this many points of the press, on both axes, is a click.
+pub const CLICK_SLOP: f32 = 4.0f32
+/// The camera distance factor is exp(dy * this); a native wheel notch is 36 points.
+pub const ZOOM_PER_POINT: f32 = 0.003f32

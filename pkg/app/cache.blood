@@ -1,0 +1,69 @@
+namespace nx.app
+
+/// What the web cache holds, keyed by chunk hash. The policy lives here, not in the JS bridge:
+/// least recently used entries go first.
+pub struct CacheIndex { entries: Map<str, CacheEntry>, total: u64, cap: u64, clock: u64, loaded: bool }
+
+@derive(Copy)
+pub struct CacheEntry { size: u64, last_use: u64 }
+
+pub fn CacheIndex.new(cap: u64) -> CacheIndex {
+    CacheIndex { entries: Map.new(), total: 0u64, cap, clock: 0u64, loaded: false }
+}
+
+pub fn CacheIndex.touch(mut c: CacheIndex, key: str) {
+    let .Some(entry) = c.entries.lookup(key.clone()) else { return }
+    c.clock += 1u64
+    c.entries.insert(key.clone(), CacheEntry { size: entry.size, last_use: c.clock })
+}
+
+/// Records `key` as the most recently used and returns the keys to delete so that the total
+/// stays within the cap. `key` itself stays, even when it alone is above the cap.
+pub fn CacheIndex.admit(mut c: CacheIndex, key: str, size: u64) -> Vec<str> {
+    c.forget(key)
+    c.clock += 1u64
+    c.entries.insert(key.clone(), CacheEntry { size, last_use: c.clock })
+    c.total += size
+    c.evict(key)
+}
+
+fn CacheIndex.forget(mut c: CacheIndex, key: str) {
+    if c.entries.remove(key.clone()) is .Some(entry) { c.total -= entry.size }
+}
+
+fn CacheIndex.evict(mut c: CacheIndex, keep: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    while c.total > c.cap {
+        let .Some(oldest) = c.oldest_except(keep) else { break }
+        c.forget(oldest)
+        out.push(move oldest)
+    }
+    out
+}
+
+fn CacheIndex.oldest_except(c: CacheIndex, keep: str) -> Option<str> {
+    let found: Option<str> = .None
+    let found_use = 0u64
+    for key in c.entries.keys_view() {
+        if key == keep { continue }
+        let .Some(entry) = c.entries.lookup(key.clone()) else { continue }
+        if found.is_none() || entry.last_use < found_use {
+            found = .Some(key.clone())
+            found_use = entry.last_use
+        }
+    }
+    found
+}
+
+/// Adds the entries the host already stores. They count as older than anything admitted this
+/// session; a key admitted before the listing arrived keeps its own record.
+fn CacheIndex.load(mut c: CacheIndex, listing: [(str, u64)]) -> Vec<str> {
+    for i in 0..listing.len() {
+        let key = listing[i].0.clone()
+        if c.entries.contains(key.clone()) { continue }
+        c.total += listing[i].1
+        c.entries.insert(move key, CacheEntry { size: listing[i].1, last_use: 0u64 })
+    }
+    c.loaded = true
+    c.evict("")
+}

@@ -1,0 +1,216 @@
+namespace nx.app
+
+test "open, overview, then map chunks near the camera" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        assert apply(mut s, .OpenPack { url: "pack://tiny" }) is .Done
+        settle(mut s, "specs/fixtures/pack/tiny_zstd")?
+        assert s.ready()
+        assert s.overview.is_some()
+        assert s.map_slots[0u64] == .Ready
+        assert s.map_slots[1u64] == .Ready
+    }
+}
+
+test "a chunk is read as its own byte range of its segment" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let _ = apply(mut s, .OpenPack { url: "pack://tiny/" })
+        serve(mut s, "specs/fixtures/pack/tiny_zstd", "")?
+        let _ = update(mut s, .Pump)
+        assert s.outbox.len() == 1u64
+        match s.outbox[0u64] {
+            .Read { url, offset, length, .. } => {
+                assert url == "pack://tiny/seg/0000.bin"
+                assert offset == 0u64 && length == 242u64
+            }
+            _ => assert false,
+        }
+    }
+}
+
+test "a corrupt chunk is retried once, then marked failed" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let _ = apply(mut s, .OpenPack { url: "pack://tiny" })
+        for _ in 0..50 {
+            if s.outbox.is_empty() { break }
+            serve(mut s, "specs/fixtures/pack/tiny_zstd", "L00")?
+            let _ = update(mut s, .Pump)
+        }
+        assert s.map_slots[0u64] == .Ready
+        assert s.log.len() == 1u64
+    }
+}
+
+test "a chunk that stays corrupt fails without stopping the map" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let _ = apply(mut s, .OpenPack { url: "pack://bad" })
+        settle(mut s, "specs/fixtures/pack/bad/flipped_chunk")?
+        assert s.ready()
+        assert s.map_slots[0u64] == .Failed
+        assert s.map_slots[1u64] == .Ready
+        assert s.maps[0u64].is_none()
+        // The first failure and the failed retry, and no third read.
+        assert s.log.len() == 2u64
+    }
+}
+
+test "a newer pack is refused with a clear message" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let _ = apply(mut s, .OpenPack { url: "pack://new" })
+        settle(mut s, "specs/fixtures/pack/bad/min_reader_2")?
+        assert s.phase is .Error { message } && message.contains("needs a newer app")
+        assert s.overview.is_none()
+        assert s.outbox.is_empty()
+    }
+}
+
+test "a truncated manifest is refused" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let _ = apply(mut s, .OpenPack { url: "pack://cut" })
+        settle(mut s, "specs/fixtures/pack/bad/truncated_manifest")?
+        assert s.phase is .Error { message } && message.contains("damaged")
+    }
+}
+
+test "selecting a neuron loads its detail block" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, "specs/fixtures/pack/tiny_none")?
+        assert apply(mut s, .Select { id: .Some(9u32) }) is .Done
+        settle(mut s, "specs/fixtures/pack/tiny_none")?
+        assert s.detail_for(9u32).is_some()
+        let .Some(found) = s.map_for(9u32) else { assert false; return }
+        assert found.0.id_base == 8u32 && found.1 == 1u32
+    }
+}
+
+test "selecting a neuron loads the text of its tokens" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, "specs/fixtures/pack/tiny_none")?
+        assert s.token_text(3u32).is_none()
+        let _ = apply(mut s, .Select { id: .Some(9u32) })
+        settle(mut s, "specs/fixtures/pack/tiny_none")?
+        let .Some(found) = s.map_for(9u32) else { assert false; return }
+        let per_neuron = 12u64
+        let row = found.1.to_u64()
+        let checked = 0u64
+        for i in row * per_neuron..(row + 1u64) * per_neuron {
+            let local = found.0.tok[i]
+            if local == 4294967295u32 { continue }
+            assert s.token_text(local).is_some()
+            checked += 1u64
+        }
+        assert checked > 0u64
+    }
+}
+
+test "hovering asks for detail only under a lens the map does not carry" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, "specs/fixtures/pack/tiny_none")?
+        let _ = apply(mut s, .Hover { id: .Some(9u32) })
+        settle(mut s, "specs/fixtures/pack/tiny_none")?
+        assert s.detail_for(9u32).is_none()
+        let .Some(m) = s.manifest else { assert false; return }
+        let default_lens = m.default_lens
+        let other = default_lens
+        for i in 0..m.lenses.len() {
+            if m.lenses[i].id != default_lens { other = m.lenses[i].id }
+        }
+        assert other != default_lens
+        let _ = apply(mut s, .SetLens { lens: other })
+        settle(mut s, "specs/fixtures/pack/tiny_none")?
+        assert s.detail_for(9u32).is_some()
+    }
+}
+
+test "a search loads the whole vocabulary and the index blocks asked for" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, "specs/fixtures/pack/tiny_none")?
+        let _ = apply(mut s, .Search { query: "cat" })
+        s.load_index([8u32])
+        settle(mut s, "specs/fixtures/pack/tiny_none")?
+        let .Some(m) = s.manifest else { assert false; return }
+        for local in 0u32..m.vocab_local_count { assert s.token_text(local).is_some() }
+        assert s.index.contains(8u32) && !s.index.contains(0u32)
+    }
+}
+
+test "replies to a closed pack are ignored" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let _ = apply(mut s, .OpenPack { url: "pack://old" })
+        serve(mut s, "specs/fixtures/pack/tiny_zstd", "")?
+        let _ = apply(mut s, .OpenPack { url: "pack://new" })
+        let _ = update(mut s, .Pump)
+        assert s.manifest.is_none()
+        settle(mut s, "specs/fixtures/pack/tiny_zstd")?
+        assert s.ready()
+    }
+}
+
+test "web target goes cache first and stores verified chunks" {
+    provide { std.sys.Host } {
+        let s = State.new(.Web)
+        let _ = apply(mut s, .OpenPack { url: "https://x/pack" })
+        assert s.outbox[0u64] is .CacheList { .. }
+        settle(mut s, "specs/fixtures/pack/tiny_zstd")?
+        assert s.cache.entries.len() == s.manifest_chunk_count(["overview", "L00", "L01"])
+    }
+}
+
+fn State.manifest_chunk_count(s: State, keys: [str]) -> u64 {
+    let found = 0u64
+    for i in 0..keys.len() {
+        if s.chunk_entry(keys[i]) is .Some(entry) {
+            if s.cache.entries.contains(entry.sha256.clone()) { found += 1u64 }
+        }
+    }
+    found
+}
+
+test "a damaged cache entry is deleted and the chunk read from the pack" {
+    provide { std.sys.Host } {
+        let s = State.new(.Web)
+        let _ = apply(mut s, .OpenPack { url: "https://x/pack" })
+        serve(mut s, "specs/fixtures/pack/tiny_zstd", "")?
+        let _ = update(mut s, .Pump)
+        let asked = std.mem.take(mut s.outbox)
+        assert asked.len() == 1u64
+        let .CacheGet { id, key } = asked[0u64] else { assert false; return }
+        s.inbox.push(Reply { id, status: .Ok, data: [1u8, 2u8, 3u8] })
+        let _ = update(mut s, .Pump)
+        assert s.outbox.len() == 2u64
+        match s.outbox[0u64] {
+            .CacheDelete { key: deleted, .. } => assert deleted == key,
+            _ => assert false,
+        }
+        assert s.outbox[1u64] is .Read { .. }
+        settle(mut s, "specs/fixtures/pack/tiny_zstd")?
+        assert s.ready()
+    }
+}
+
+test "the oldest detail block leaves memory past the limit" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        for i in 0u32..64u32 { s.keep_detail(empty_detail(i * 4u32)) }
+        s.touch_detail(0u32)
+        s.keep_detail(empty_detail(256u32))
+        assert s.details.len() == 64u64
+        assert s.details.contains(0u32) && !s.details.contains(4u32)
+        assert !s.detail_slots.contains(4u32)
+    }
+}
+
+fn empty_detail(first: u32) -> nx.pack.DetailBlock {
+    nx.pack.DetailBlock {
+        first, count: 4u32,
+        lens_nid: [], lens_id: [], lens_pole: [], lens_tok: [], lens_score: [],
+        link_nid: [], link_dir: [], link_other: [], link_w: [], link_kind: [],
+        stat_nid: [], stat_pole: [], stat_id: [], stat_v: [],
+    }
+}

@@ -1,0 +1,80 @@
+namespace nx.app
+
+test "commands that need a pack are rejected without one" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let needing: Vec<Command> = Vec.new()
+        needing.push(.FlyToLayer { layer: 0u32 })
+        needing.push(.FlyToNeuron { id: 0u32 })
+        needing.push(.Home)
+        needing.push(.Hover { id: .None })
+        needing.push(.Select { id: .None })
+        needing.push(.PointerAt { x: 1.0, y: 1.0 })
+        needing.push(.SetLens { lens: 0u32 })
+        needing.push(.SetMode { mode: .Supported })
+        needing.push(.Search { query: "a" })
+        needing.push(.ClearSearch)
+        needing.push(.ConnectRecorded { url: "r" })
+        needing.push(.RunRecordedRead)
+        for c in move needing { assert reason_of(apply(mut s, move c)) == "no pack open" }
+        assert s.rev == 0u64 && s.outbox.is_empty()
+        assert apply(mut s, .Resize { w: 4u32, h: 4u32 }) is .Done
+        assert apply(mut s, .Orbit { dyaw: 0.1, dpitch: 0.0 }) is .Done
+        assert apply(mut s, .Zoom { factor: 1.5 }) is .Done
+        assert apply(mut s, .SetCamera { cam: home_camera(3u32) }) is .Done
+    }
+}
+
+test "a rejected command changes nothing" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, "specs/fixtures/pack/tiny_none")?
+        let rev = s.rev
+        let cam = s.cam
+        assert reason_of(apply(mut s, .Select { id: .Some(16u32) })) == "neuron 16 is outside this model (16 neurons)"
+        assert apply(mut s, .Hover { id: .Some(99u32) }) is .Rejected { .. }
+        assert apply(mut s, .SetLens { lens: 200u32 }) is .Rejected { .. }
+        assert apply(mut s, .FlyToLayer { layer: 2u32 }) is .Rejected { .. }
+        assert apply(mut s, .Zoom { factor: 0.0 }) is .Rejected { .. }
+        assert apply(mut s, .Orbit { dyaw: std.f32.NAN, dpitch: 0.0 }) is .Rejected { .. }
+        assert apply(mut s, .RunRecordedRead) is .Rejected { .. }
+        assert s.rev == rev && s.cam == cam && s.cam_goal.is_none()
+        assert s.selected.is_none() && s.hover.is_none() && s.outbox.is_empty()
+    }
+}
+
+test "orbit moves the camera and marks the map changed" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, "specs/fixtures/pack/tiny_none")?
+        let yaw = s.cam.yaw
+        let rev = s.rev
+        assert apply(mut s, .Orbit { dyaw: 0.25, dpitch: 0.0 }) is .Done
+        assert s.cam.yaw > yaw && s.rev > rev
+    }
+}
+
+test "a flight reaches its goal and ends" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, "specs/fixtures/pack/tiny_none")?
+        assert apply(mut s, .FlyToLayer { layer: 1u32 }) is .Done
+        let goal = s.cam_goal
+        assert goal.is_some()
+        let first = update(mut s, .Tick)
+        assert first.tick_in_ms.is_some()
+        for _ in 0..200 {
+            let _ = update(mut s, .Tick)
+        }
+        assert s.cam_goal.is_none()
+        assert goal == .Some(s.cam)
+        assert s.cam.target == sheet_center(1u32)
+        assert update(mut s, .Tick).tick_in_ms.is_none()
+    }
+}
+
+test "manual camera control cancels a flight" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, "specs/fixtures/pack/tiny_none")?
+        let _ = apply(mut s, .FlyToLayer { layer: 1u32 })
+        let _ = apply(mut s, .Orbit { dyaw: 0.1, dpitch: 0.0 })
+        assert s.cam_goal.is_none()
+    }
+}

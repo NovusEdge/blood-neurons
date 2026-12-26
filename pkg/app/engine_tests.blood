@@ -1,0 +1,121 @@
+namespace nx.app
+
+fn link(mut s: State, recording: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = apply(mut s, .ConnectRecorded { url: "specs/fixtures/engine/$recording" })
+    serve(mut s, "", "")?
+    let _ = update(mut s, .Pump)
+}
+
+fn connection(s: State) -> (nx.formats.MatchKind, Vec<str>, bool) {
+    match s.engine {
+        .Connected { kind, fields, synthetic } => (kind, fields.clone(), synthetic),
+        _ => (nx.formats.MatchKind.Blocked, ["not connected"], false),
+    }
+}
+
+/// A pack of the real Qwen3.5-4B descriptor holding only an overview.
+fn qwen_pack() -> nx.pack.PackFiles needs { std.sys.Fs } fails { std.sys.IoError, nx.pack.PackError, std.json.Bad } {
+    let descriptor = std.json.Value.parse_bytes(std.sys.Fs.read("descriptors/qwen3.5-4b/bf16.json")?)?
+    let overview = nx.pack.Overview {
+        r_supported: Vec.filled(32u64, 0u32),
+        r_bright: Vec.filled(32u64, 0u8),
+        lod_range: [], lod_x: [], lod_y: [], lod_n: [], lod_b: [],
+        top_id: Vec.filled(512u64, 0u32),
+        top_b: Vec.filled(512u64, 0u8),
+    }
+    let w = nx.pack.PackWriter.new(nx.pack.SEGMENT_LIMIT)
+    let raw = nx.pack.encode_chunk(1u16, overview.to_columns())?
+    w.add("overview", "overview", "overview", raw, false)?
+    w.finish(nx.pack.ManifestBase {
+        descriptor_json: descriptor,
+        params: nx.pack.Params {
+            link_window: 4u32, map_tokens_per_pole: 6u32, map_links_per_direction: 6u32,
+            lod_grid: 24u32, xy_scale: 65535u32,
+        },
+        lenses: [], default_lens: 0u32, stats: [], enums: [], vocab_local_count: 0u32,
+        vocab_block: 8u32, index_block: 8u32, sources: [], notices: [],
+    })?
+}
+
+/// The manifest and the overview, which is all the pack holds: its map chunks fail at once.
+fn open_qwen(files: nx.pack.PackFiles) -> State {
+    let s = State.new(.Native)
+    let _ = apply(mut s, .OpenPack { url: "pack://q" })
+    let manifest = std.mem.take(mut s.outbox)
+    let .Read { id, .. } = manifest[0u64] else { return s }
+    s.inbox.push(Reply { id, status: .Ok, data: files.manifest.clone() })
+    let _ = update(mut s, .Pump)
+    let overview = std.mem.take(mut s.outbox)
+    let .Read { id, offset, length, .. } = overview[0u64] else { return s }
+    s.inbox.push(Reply { id, status: .Ok, data: files.segments[0u64].1.slice(offset, offset + length) })
+    let _ = update(mut s, .Pump)
+    s
+}
+
+test "an engine with another model is blocked from reading" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, "specs/fixtures/pack/tiny_none")?
+        link(mut s, "hello_exact.nxr")?
+        assert connection(s).0 == .Blocked
+        let rev = s.rev
+        assert reason_of(apply(mut s, .RunRecordedRead)).contains("differs")
+        assert s.highlight.is_empty() && s.rev == rev
+    }
+}
+
+test "the recorded engine is compared with the pack and read" {
+    provide { std.sys.Host } {
+        let s = open_qwen(qwen_pack()?)
+        assert s.ready()
+        assert reason_of(apply(mut s, .RunRecordedRead)) == "no engine connected"
+
+        link(mut s, "hello_exact.nxr")?
+        let exact = connection(s)
+        assert exact.0 == .Exact && exact.1.is_empty() && exact.2
+        // This recording holds only the hello.
+        assert reason_of(apply(mut s, .RunRecordedRead)).contains("no further answer")
+        assert s.highlight.is_empty()
+
+        link(mut s, "hello_dtype.nxr")?
+        let marked = connection(s)
+        assert marked.0 == .Marked && marked.1.len() == 1u64 && marked.1[0u64] == "dtype"
+
+        link(mut s, "read_topk.nxr")?
+        assert apply(mut s, .RunRecordedRead) is .Done
+        assert s.highlight.len() > 0u64 && s.highlight.len() <= 112u64
+        for i in 0..s.highlight.len() {
+            assert s.highlight[i].0 < 294912u32
+            assert i == 0u64 || s.highlight[i - 1u64].0 < s.highlight[i].0
+        }
+        assert apply(mut s, .RunRecordedRead) is .Rejected { .. }
+    }
+}
+
+test "the highlight keeps each neuron's largest value over the positions" {
+    let top = nx.engine.TopK {
+        tokens: [1u32, 2u32], positions: 2u64, k: 2u64,
+        neurons: [7u32, 3u32, 7u32, 3u32],
+        values: [1.0f32, 5.0f32, 4.0f32, 2.0f32],
+    }
+    let peaks = peak_per_neuron(top)
+    assert peaks.len() == 2u64
+    assert peaks[0u64].0 == 3u32 && peaks[0u64].1 == 5.0f32
+    assert peaks[1u64].0 == 7u32 && peaks[1u64].1 == 4.0f32
+}
+
+test "a late reply for a replaced recording is dropped" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, "specs/fixtures/pack/tiny_none")?
+        let _ = apply(mut s, .ConnectRecorded { url: "specs/fixtures/engine/hello_exact.nxr" })
+        let first = std.mem.take(mut s.outbox)
+        let _ = apply(mut s, .ConnectRecorded { url: "specs/fixtures/engine/missing.nxr" })
+        let second = std.mem.take(mut s.outbox)
+        let .Read { id: late, url, .. } = first[0u64] else { assert false; return }
+        let .Read { id: failed, .. } = second[0u64] else { assert false; return }
+        s.inbox.push(Reply { id: failed, status: .NotFound, data: [] })
+        s.inbox.push(Reply { id: late, status: .Ok, data: std.sys.Fs.read(url)? })
+        let _ = update(mut s, .Pump)
+        assert s.engine is .Failed { .. }
+        assert s.recorded.is_none()
+    }
+}

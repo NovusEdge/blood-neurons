@@ -1,0 +1,27 @@
+namespace nx.app
+
+@derive(Copy, Eq)
+pub enum Status { Ok, NotFound, Failed }
+
+pub enum Request {
+    /// `length` 0 reads the whole resource.
+    Read { id: u32, url: str, offset: u64, length: u64 }
+    CacheGet { id: u32, key: str }
+    CachePut { id: u32, key: str, data: Vec<u8> }
+    CacheDelete { id: u32, key: str }
+    CacheList { id: u32 }
+}
+
+pub struct Reply { id: u32, status: Status, data: Vec<u8> }
+
+/// Executes platform requests natively. On web the outbox is drained by the JS bridge instead,
+/// because ui.web wasm modules cannot import host functions.
+pub service nx.app.Platform { fn submit(move req: nx.app.Request) -> Option<nx.app.Reply>; }
+
+/// Runs every queued request through the service and queues the replies for `update(.Pump)`.
+pub fn pump(mut s: State) needs { nx.app.Platform } {
+    let reqs = std.mem.take(mut s.outbox)
+    for r in move reqs {
+        if nx.app.Platform.submit(move r) is .Some(rep) { s.inbox.push(move rep) }
+    }
+}

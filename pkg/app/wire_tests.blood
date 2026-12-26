@@ -1,0 +1,47 @@
+namespace nx.app
+
+// The layout web/bridge_test.js pins on the JS side.
+test "a request record is the bytes the bridge parses" {
+    let reqs: Vec<Request> = Vec.new()
+    reqs.push(Request.CachePut { id: 3u32, key: "k", data: [9u8, 8u8] })
+    assert encoded_len(reqs) == 36u64
+    let out = Vec.filled(36u64, 0xEEu8)
+    encode_requests(reqs, mut out.items.slice_mut(0u64, 36u64))
+    let want: Vec<u8> = [
+        3u8, 0u8, 0u8, 0u8, 3u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 'k',
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+        2u8, 0u8, 0u8, 0u8, 9u8, 8u8, 0u8,
+    ]
+    assert out == want
+}
+
+test "a read record carries its url and range" {
+    let reqs: Vec<Request> = Vec.new()
+    reqs.push(Request.CacheList { id: 1u32 })
+    reqs.push(Request.Read { id: 2u32, url: "ab", offset: 258u64, length: 5u64 })
+    let out = Vec.filled(encoded_len(reqs), 0u8)
+    let n = out.len()
+    encode_requests(reqs, mut out.items.slice_mut(0u64, n))
+    // The second record starts after the 32 bytes of the first.
+    assert n == 68u64
+    assert out[36u64] == 1u8 && out[40u64] == 2u8
+    assert out[46u64] == 2u8 && out[47u64] == 1u8 && out[54u64] == 5u8
+}
+
+test "a cache listing is read, and a cut one refused" {
+    let b = std.bytes.Bytes.new()
+    for (key, size) in [("aa", 7u64), ("b", 4294967296u64)] {
+        b.push_u32_le(key.len().to_u32())
+        b.push_str(key)
+        b.push_u64_le(size)
+    }
+    let got = decode_listing(b.view_of())?
+    assert got.len() == 2u64
+    assert got[0u64].0 == "aa" && got[0u64].1 == 7u64
+    assert got[1u64].0 == "b" && got[1u64].1 == 4294967296u64
+    let all = b.view_of()
+    for cut in [1u64, 5u64, 13u64, all.len() - 1u64] {
+        assert (try decode_listing(all[0u64..cut])).is_err()
+    }
+}

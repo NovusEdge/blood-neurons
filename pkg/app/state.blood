@@ -1,0 +1,166 @@
+namespace nx.app
+
+@derive(Copy, Eq)
+pub enum Target { Native, Web }
+@derive(Copy, Eq)
+pub enum Mode { Plain, Supported }
+@derive(Copy, Eq)
+pub enum Slot { Absent, Loading, Ready, Failed }
+
+pub enum Phase { NoPack, Manifest, Overview, Ready, Error { message: str } }
+
+pub enum EngineState {
+    None, Loading,
+    Connected { kind: nx.formats.MatchKind, fields: Vec<str>, synthetic: bool },
+    Failed { message: str }
+}
+
+/// The neurons of one (layer, group), which are one map chunk.
+pub struct MapBlock { layer: u32, group: u32, id_base: u32, count: u32, key: str }
+
+pub struct State {
+    target: Target,
+    pack_url: str,
+    phase: Phase,
+    manifest: Option<nx.pack.Manifest>,
+    overview: Option<nx.pack.Overview>,
+    blocks: Vec<MapBlock>,
+    maps: Vec<Option<nx.pack.MapLayer>>,
+    map_slots: Vec<Slot>,
+    /// Detail blocks and their slots are keyed by the block's first neuron id.
+    details: Map<u32, nx.pack.DetailBlock>,
+    detail_slots: Map<u32, Slot>,
+    /// First ids of the loaded detail blocks, least recently used first.
+    detail_order: Vec<u32>,
+    vocab: Map<u32, nx.pack.VocabBlock>,
+    vocab_slots: Map<u32, Slot>,
+    index: Map<u32, nx.pack.TokenIndexBlock>,
+    index_slots: Map<u32, Slot>,
+    cam: nx.render.Camera,
+    cam_goal: Option<nx.render.Camera>,
+    view_w: u32,
+    view_h: u32,
+    mode: Mode,
+    lens: u32,
+    hover: Option<u32>,
+    selected: Option<u32>,
+    pointer: Option<(f32, f32)>,
+    query: str,
+    hits: Vec<u32>,
+    search_tokens: Vec<u32>,
+    search_wait: bool,
+    engine: EngineState,
+    recorded: Option<nx.engine.Recorded>,
+    highlight: Vec<(u32, f32)>,
+    outbox: Vec<Request>,
+    inbox: Vec<Reply>,
+    pending: Map<u32, Purpose>,
+    next_id: u32,
+    cache: CacheIndex,
+    rev: u64,
+    log: Vec<str>,
+}
+
+pub fn State.new(target: Target) -> State {
+    State {
+        target,
+        pack_url: "",
+        phase: Phase.NoPack,
+        manifest: .None,
+        overview: .None,
+        blocks: Vec.new(),
+        maps: Vec.new(),
+        map_slots: Vec.new(),
+        details: Map.new(),
+        detail_slots: Map.new(),
+        detail_order: Vec.new(),
+        vocab: Map.new(),
+        vocab_slots: Map.new(),
+        index: Map.new(),
+        index_slots: Map.new(),
+        cam: home_camera(1u32),
+        cam_goal: .None,
+        view_w: 0u32,
+        view_h: 0u32,
+        mode: Mode.Plain,
+        lens: 0u32,
+        hover: .None,
+        selected: .None,
+        pointer: .None,
+        query: "",
+        hits: Vec.new(),
+        search_tokens: Vec.new(),
+        search_wait: false,
+        engine: EngineState.None,
+        recorded: .None,
+        highlight: Vec.new(),
+        outbox: Vec.new(),
+        inbox: Vec.new(),
+        pending: Map.new(),
+        next_id: 0u32,
+        cache: CacheIndex.new(WEB_CACHE_CAP),
+        rev: 0u64,
+        log: Vec.new(),
+    }
+}
+
+pub fn State.ready(s: State) -> bool {
+    s.phase is .Ready
+}
+
+pub fn State.detail_for(s: State, id: u32) -> Option<view nx.pack.DetailBlock> {
+    let .Some(first) = s.detail_first(id) else { return .None }
+    s.details.get_view(first)
+}
+
+/// The loaded map chunk holding neuron `id`, and the neuron's row in it.
+pub fn State.map_for(s: State, id: u32) -> Option<(view nx.pack.MapLayer, u32)> {
+    let .Some(block) = s.block_of(id) else { return .None }
+    match s.maps[block] {
+        .Some(layer) => .Some((layer, id - s.blocks[block].id_base)),
+        .None => .None,
+    }
+}
+
+/// The text of local token id `local`, when its vocabulary block is loaded. Selecting, hovering
+/// and searching request the blocks, so this only reads.
+pub fn State.token_text(s: State, local: u32) -> Option<str> {
+    let .Some(first) = s.vocab_first(local) else { return .None }
+    let .Some(block) = s.vocab.get_view(first) else { return .None }
+    if (local - first).to_u64() >= block.global.len() { return .None }
+    .Some(block.text(local))
+}
+
+fn State.block_of(s: State, id: u32) -> Option<u64> {
+    for i in 0..s.blocks.len() {
+        if id >= s.blocks[i].id_base && id - s.blocks[i].id_base < s.blocks[i].count { return .Some(i) }
+    }
+    .None
+}
+
+fn State.detail_first(s: State, id: u32) -> Option<u32> {
+    let .Some(m) = s.manifest else { return .None }
+    let .Some(key) = m.detail_key_for(id) else { return .None }
+    first_of_key(key)
+}
+
+/// The number in a detail, vocabulary or index chunk key, which is its first id.
+fn first_of_key(key: str) -> Option<u32> {
+    if key.len() < 2u64 { return .None }
+    try { .Some(std.num.parse_u64(key[1u64..key.len()])?.to_u32()) } catch {
+        std.Malformed { .. } | std.Overflow { .. } => .None,
+    }
+}
+
+fn State.vocab_first(s: State, local: u32) -> Option<u32> {
+    let .Some(m) = s.manifest else { return .None }
+    if local >= m.vocab_local_count { return .None }
+    .Some(local / m.vocab_block * m.vocab_block)
+}
+
+const LOG_LINES: u64 = 200u64
+
+fn State.note(mut s: State, move line: str) {
+    s.log.push(move line)
+    if s.log.len() > LOG_LINES { s.log = s.log.slice(1u64, s.log.len()) }
+}
