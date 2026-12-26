@@ -1,0 +1,113 @@
+namespace nx.packer
+
+@derive(Show)
+pub enum PackerError {
+    /// The dataset breaks a rule. `file` and `why` are the first failure, `others` the rest.
+    Input { file: str, why: str, others: Vec<(str, str)> },
+    Io { why: str },
+    Pack { why: str },
+}
+
+/// Why one file cannot be used; `Failures` adds the file name.
+struct Reject { why: str }
+
+fn reject(why: str) fails { Reject } { fail Reject { why: why.clone() } }
+
+struct Failures { found: Vec<(str, str)> }
+
+fn Failures.new() -> Failures { Failures { found: Vec.new() } }
+
+fn Failures.add(mut f: Failures, file: str, why: str) { f.found.push((file.clone(), why.clone())) }
+
+fn Failures.raise(f: Failures) fails { PackerError } {
+    if f.found.is_empty() { return }
+    let others: Vec<(str, str)> = Vec.new()
+    for i in 1..f.found.len() { others.push((f.found[i].0.clone(), f.found[i].1.clone())) }
+    fail PackerError.Input { file: f.found[0u64].0.clone(), why: f.found[0u64].1.clone(), others }
+}
+
+fn has_id(ids: [u32], id: u32) -> bool {
+    for x in ids {
+        if x == id { return true }
+    }
+    false
+}
+
+fn is_pole(pole: u8) -> bool { pole == 0u8 || pole == 1u8 || pole == 255u8 }
+
+/// Rows must be strictly increasing on (neuron, lens, pole, rank), the order the pack keeps.
+fn check_lens_rows(t: LensTable, block: Block, lens_ids: [u32], vocab_size: u32) fails { Reject } {
+    for i in 0..t.neuron.len() {
+        let n = t.neuron[i]
+        if !block.holds(n) { reject("neuron $n is outside its shard")? }
+        if !has_id(lens_ids, t.lens[i]) { reject("lens ${t.lens[i]} is not in lenses")? }
+        if !is_pole(t.pole[i]) { reject("pole ${t.pole[i]}")? }
+        if t.token[i] >= vocab_size { reject("token ${t.token[i]} is at or above vocab_size")? }
+        if !std.f32.is_finite(t.score[i]) && std.f32.to_bits(t.score[i]) != NO_SCORE_BITS {
+            reject("score of neuron $n is not finite")?
+        }
+        if i == 0u64 { continue }
+        let p = i - 1u64
+        let same_neuron = t.neuron[p] == n
+        let same_lens = same_neuron && t.lens[p] == t.lens[i]
+        let same_pole = same_lens && t.pole[p] == t.pole[i]
+        if t.neuron[p] > n
+            || (same_neuron && t.lens[p] > t.lens[i])
+            || (same_lens && t.pole[p] > t.pole[i])
+            || (same_pole && t.rank[p] >= t.rank[i])
+        {
+            reject("row $i is out of order on (neuron, lens, pole, rank)")?
+        }
+    }
+}
+
+fn check_link_rows(t: LinkTable, block: Block, d: nx.formats.Descriptor, window: u32) fails { Reject } {
+    for i in 0..t.source.len() {
+        let source = t.source[i]
+        let target = t.target[i]
+        if !block.holds(source) { reject("source $source is outside its shard")? }
+        if source >= target { reject("source $source is not below target $target")? }
+        let .Some(address) = d.address_of(target) else { fail Reject { why: "target $target is at or above neuron_count" } }
+        let (_, target_layer, _) = address
+        if target_layer - block.layer > window { reject("link $source to $target is outside the link window")? }
+        if t.kind[i] == WEIGHTS_ONLY && target_layer == block.layer {
+            reject("weights_only link $source to $target stays inside its layer")?
+        }
+        if t.sign[i] != 1i8 && t.sign[i] != -1i8 { reject("sign ${t.sign[i]}")? }
+        if !std.f32.is_finite(t.weight[i]) || t.weight[i] < 0.0f32 {
+            reject("weight of link $source to $target is not a finite magnitude")?
+        }
+        if i == 0u64 { continue }
+        let p = i - 1u64
+        let same_source = t.source[p] == source
+        let same_target = same_source && t.target[p] == target
+        // Kind codes ascend with the names, so comparing codes is comparing names.
+        if t.source[p] > source
+            || (same_source && t.target[p] > target)
+            || (same_target && t.kind[p] >= t.kind[i])
+        {
+            reject("row $i is out of order on (source, target, kind)")?
+        }
+    }
+}
+
+fn check_stat_rows(t: StatTable, block: Block) fails { Reject } {
+    for i in 0..t.neuron.len() {
+        let n = t.neuron[i]
+        if !block.holds(n) { reject("neuron $n is outside its shard")? }
+        if !is_pole(t.pole[i]) { reject("pole ${t.pole[i]}")? }
+        // Infinity and NaN fail this too.
+        if !std.f32.is_finite(t.value[i].to_f32()) {
+            reject("stat ${t.names[t.stat[i].to_u64()]} of neuron $n does not fit float32")?
+        }
+        if i == 0u64 { continue }
+        let p = i - 1u64
+        let name = t.names[t.stat[i].to_u64()].clone()
+        let previous = t.names[t.stat[p].to_u64()].clone()
+        let same_neuron = t.neuron[p] == n
+        let same_stat = same_neuron && previous == name
+        if t.neuron[p] > n || (same_neuron && name < previous) || (same_stat && t.pole[p] >= t.pole[i]) {
+            reject("row $i is out of order on (neuron, stat, pole)")?
+        }
+    }
+}

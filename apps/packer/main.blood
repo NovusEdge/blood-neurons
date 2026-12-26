@@ -1,6 +1,527 @@
 namespace nx.packer
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: nx-packer <dataset-dir> <pack-dir>")
-    2u8
+pub struct PackReport { pub tiers: Vec<(str, u64)>, pub chunks: u64, pub segments: u64, pub local_vocab: u32 }
+
+const USAGE: str = "usage: nx-packer <dataset-dir> <pack-dir> [--codec zstd|none] [--seg-limit BYTES] [--vocab-block N] [--index-block N] [--detail-neurons N]"
+
+/// What the passes over the lens and stats shards leave behind for the whole model.
+struct Model {
+    neurons: Neurons,
+    lenses: Vec<nx.pack.LensInfo>,
+    /// Dataset lens id of each entry of `lenses`.
+    lens_ids: Vec<u32>,
+    default_lens: u32,
+    vocab: LocalVocab,
+    stats: Vec<str>,
+}
+
+/// The dataset rows of one neuron block, with lens ids already rewritten to pack ids.
+fn read_shard_rows(
+    d: Dataset,
+    block: Block,
+    model: Model,
+) -> (LensTable, StatTable) needs { std.sys.Fs } fails { Reject } {
+    let lens = LensTable.new()
+    let at = d.find("lens", block.layer, block.group)
+    if at < d.shards.len() { lens = read_lens_table(d.load(at)?, d.shards[at].rows)? }
+    for i in 0..lens.lens.len() {
+        for j in 0..model.lens_ids.len() {
+            if model.lens_ids[j] == lens.lens[i] {
+                lens.lens[i] = model.lenses[j].id
+                break
+            }
+        }
+    }
+    let stats = StatTable { neuron: Vec.new(), pole: Vec.new(), stat: Vec.new(), names: Vec.new(), value: Vec.new() }
+    let found = d.find("stats", block.layer, block.group)
+    if found < d.shards.len() { stats = read_stat_table(d.load(found)?, d.shards[found].rows)? }
+    (lens, stats)
+}
+
+/// Lenses as the pack numbers them: unchanged while every id is below 256, else 0, 1, 2 ...
+fn pack_lenses(d: Dataset) -> (Vec<nx.pack.LensInfo>, Vec<u32>) needs { std.sys.Fs } fails { Reject } {
+    let at = d.find("lenses", 0u32, 0u32)
+    if at == d.shards.len() { reject("the manifest lists no lenses shard")? }
+    let lenses = read_lenses(d.load(at)?, d.shards[at].rows)?
+    if lenses.is_empty() { reject("no lenses")? }
+    if lenses.len() > 256u64 { reject("${lenses.len()} lenses, a pack holds at most 256")? }
+    let ids: Vec<u32> = Vec.new()
+    for i in 0..lenses.len() { ids.push(lenses[i].id) }
+    if ids[ids.len() - 1u64] >= 256u32 {
+        for i in 0..lenses.len() { lenses[i].id = i.to_u32() }
+    }
+    (lenses, ids)
+}
+
+/// The lowest-id steer lens, else the lowest id; `lenses` is in ascending id order.
+fn default_lens_of(lenses: [nx.pack.LensInfo]) -> u32 {
+    for i in 0..lenses.len() {
+        if lenses[i].kind == "steer" { return lenses[i].id }
+    }
+    lenses[0u64].id
+}
+
+/// Checks the neurons, layout, lens and stats shards of every block and derives the
+/// model-wide values from them.
+fn read_model(d: Dataset, blocks: [Block]) -> Model needs { std.sys.Fs } fails { PackerError } {
+    let failures = Failures.new()
+    let (lenses, lens_ids) = try { pack_lenses(d)? } catch {
+        Reject { why } => fail PackerError.Input { file: "tables/lenses.arrow", why, others: Vec.new() },
+    }
+
+    let total = d.descriptor.neuron_count.to_u64()
+    let neurons = Neurons {
+        x: Vec.filled<u16>(total, 0u16),
+        y: Vec.filled<u16>(total, 0u16),
+        flags: Vec.filled<u8>(total, 0u8),
+        bright: Vec.filled<u8>(total, 0u8),
+    }
+    let kl_max: Vec<f64> = Vec.filled<f64>(total, 0.0f64)
+    let steered: Vec<bool> = Vec.filled<bool>(total, false)
+    let used: Vec<bool> = Vec.filled<bool>(d.descriptor.vocab_size.to_u64(), false)
+    let stat_names: Set<str> = Set.new()
+    let stats: Vec<str> = Vec.new()
+
+    // The passes below look shards up by block, so one filed under no block would be dropped unread.
+    for i in 0..d.shards.len() {
+        let table = d.shards[i].table.clone()
+        if table != "neurons" && table != "layout" && table != "lens" && table != "links" && table != "stats" { continue }
+        let known = for b in 0..blocks.len() {
+            if blocks[b].layer == d.shards[i].layer && blocks[b].group == d.shards[i].group { break true }
+        } else {
+            false
+        }
+        if !known { failures.add(d.shards[i].path, "the descriptor has no such layer and group") }
+    }
+
+    for b in 0..blocks.len() {
+        let block = blocks[b]
+        for table in ["neurons", "layout"] {
+            let at = d.find(table, block.layer, block.group)
+            if at == d.shards.len() {
+                failures.add("manifest.json", "no $table shard for layer ${block.layer}, group ${block.group}")
+                continue
+            }
+            try {
+                let bytes = d.load(at)?
+                if table == "neurons" {
+                    check_neurons(bytes, d.shards[at].rows, block)?
+                } else {
+                    let xy = read_layout(bytes, block.count)?
+                    for i in 0..block.count.to_u64() {
+                        neurons.x[block.id_base.to_u64() + i] = quantize_position(xy[2u64 * i])
+                        neurons.y[block.id_base.to_u64() + i] = quantize_position(xy[2u64 * i + 1u64])
+                    }
+                }
+            } catch {
+                Reject { why } => failures.add(d.shards[at].path, why),
+            }
+        }
+
+        let lens_at = d.find("lens", block.layer, block.group)
+        if lens_at < d.shards.len() {
+            try {
+                let t = read_lens_table(d.load(lens_at)?, d.shards[lens_at].rows)?
+                check_lens_rows(t, block, lens_ids, d.descriptor.vocab_size)?
+                for token in t.token { used[token.to_u64()] = true }
+            } catch {
+                Reject { why } => failures.add(d.shards[lens_at].path, why),
+            }
+        }
+
+        let stats_at = d.find("stats", block.layer, block.group)
+        if stats_at < d.shards.len() {
+            try {
+                let t = read_stat_table(d.load(stats_at)?, d.shards[stats_at].rows)?
+                check_stat_rows(t, block)?
+                // A dictionary may hold labels no row uses, and those are not stats of the dataset.
+                let in_use: Vec<bool> = Vec.filled<bool>(t.names.len(), false)
+                for i in 0..t.stat.len() { in_use[t.stat[i].to_u64()] = true }
+                for i in 0..t.names.len() {
+                    if in_use[i] && stat_names.insert(t.names[i].clone()) { stats.push(t.names[i].clone()) }
+                }
+                for i in 0..t.neuron.len() {
+                    let n = t.neuron[i].to_u64()
+                    let value = t.value[i]
+                    if t.names[t.stat[i].to_u64()] == "steer_kl" {
+                        if !steered[n] || value > kl_max[n] { kl_max[n] = value }
+                        steered[n] = true
+                    } else if t.names[t.stat[i].to_u64()] == "supported_BH" {
+                        neurons.flags[n] = neurons.flags[n] | 4u8
+                        if value == 1.0f64 && t.pole[i] <= 1u8 {
+                            neurons.flags[n] = neurons.flags[n] | (1u8 << t.pole[i])
+                        }
+                    }
+                }
+            } catch {
+                Reject { why } => failures.add(d.shards[stats_at].path, why),
+            }
+        }
+    }
+    failures.raise()?
+
+    let steered_values: Vec<f64> = Vec.new()
+    for n in 0..total {
+        if steered[n] { steered_values.push(kl_max[n]) }
+    }
+    let p99 = nearest_rank_p99(mut steered_values)
+    for n in 0..total {
+        if steered[n] { neurons.bright[n] = brightness(kl_max[n], p99) }
+    }
+
+    let vocab = LocalVocab.from_used(used)
+    let vocab_at = d.find("vocab", 0u32, 0u32)
+    if vocab_at == d.shards.len() {
+        failures.add("manifest.json", "the manifest lists no vocab shard")
+    } else {
+        try {
+            vocab.read_texts(d.load(vocab_at)?, d.shards[vocab_at].rows)?
+        } catch {
+            Reject { why } => failures.add(d.shards[vocab_at].path, why),
+        }
+    }
+    failures.raise()?
+
+    stats.sort()
+    let default_lens = default_lens_of(lenses)
+    Model { neurons, lenses, lens_ids, default_lens, vocab, stats }
+}
+
+/// The link shards of the blocks within `link_window` layers of the block being built.
+struct LinkWindow { loaded: Vec<bool>, shards: Vec<LinkTable> }
+
+fn LinkWindow.new(blocks: u64) -> LinkWindow {
+    let shards: Vec<LinkTable> = Vec.new()
+    for _ in 0..blocks { shards.push(LinkTable.new()) }
+    LinkWindow { loaded: Vec.filled<bool>(blocks, false), shards }
+}
+
+/// Every link row that has a neuron of block `b` at one end, in pack order.
+fn LinkWindow.links_of(
+    mut w: LinkWindow,
+    d: Dataset,
+    blocks: [Block],
+    b: u64,
+    mut failures: Failures,
+) -> Vec<BlockLink> needs { std.sys.Fs } {
+    let block = blocks[b]
+    let out: Vec<BlockLink> = Vec.new()
+    for s in 0..blocks.len() {
+        let other = blocks[s]
+        // Layers only rise from here on, so a shard below the window is never needed again.
+        if other.layer < block.layer && block.layer - other.layer > d.link_window {
+            if w.loaded[s] { w.shards[s] = LinkTable.new() }
+            continue
+        }
+        if other.layer > block.layer { break }
+        if !w.loaded[s] {
+            w.loaded[s] = true
+            let at = d.find("links", other.layer, other.group)
+            if at < d.shards.len() {
+                try {
+                    let t = read_link_table(d.load(at)?, d.shards[at].rows)?
+                    check_link_rows(t, other, d.descriptor, d.link_window)?
+                    w.shards[s] = move t
+                } catch {
+                    Reject { why } => failures.add(d.shards[at].path, why),
+                }
+            }
+        }
+        for i in 0..w.shards[s].source.len() {
+            let source = w.shards[s].source[i]
+            let target = w.shards[s].target[i]
+            let weight = signed_weight(w.shards[s].sign[i], w.shards[s].weight[i])
+            let kind = w.shards[s].kind[i]
+            if s == b { out.push(BlockLink { nid: source, dir: 0u8, other: target, w: weight, kind }) }
+            if block.holds(target) { out.push(BlockLink { nid: target, dir: 1u8, other: source, w: weight, kind }) }
+        }
+    }
+    out.sort_by { (x: BlockLink, y: BlockLink) -> std.Ordering => link_order(x, y) }
+    out
+}
+
+fn add_chunk(
+    mut w: nx.pack.PackWriter,
+    tier: str,
+    kind: str,
+    key: str,
+    code: u16,
+    cols: [nx.pack.Column],
+    zstd: bool,
+    mut tiers: Vec<(str, u64)>,
+) fails { PackerError } {
+    try {
+        let raw = nx.pack.encode_chunk(code, cols)?
+        w.add(tier, kind, key, raw, zstd)?
+    } catch {
+        e => fail PackerError.Pack { why: "${e}" },
+    }
+    let stored = w.chunks[w.chunks.len() - 1u64].length
+    for i in 0..tiers.len() {
+        if tiers[i].0 == tier {
+            tiers[i].1 += stored
+            return
+        }
+    }
+    tiers.push((tier.clone(), stored))
+}
+
+fn padded(n: u64, width: u64) -> str {
+    let digits = "$n"
+    if digits.len() >= width { return digits }
+    "${"0".repeat(width - digits.len())}$digits"
+}
+
+fn map_key(block: Block, moe: bool) -> str {
+    let layer = padded(block.layer.to_u64(), 2u64)
+    if !moe { return "L$layer" }
+    "L${layer}G${padded(block.group.to_u64(), 3u64)}"
+}
+
+/// One line per source, then the licence texts the importer copied into the dataset.
+fn notices_of(d: Dataset) -> Vec<str> needs { std.sys.Fs } fails { PackerError } {
+    let out: Vec<str> = Vec.new()
+    for i in 0..d.sources.len() {
+        out.push("${d.sources[i].0} ${d.sources[i].1}: ${d.sources[i].2}")
+    }
+    for name in ["licences/catalog-NOTICE", "licences/upstream-LICENSE"] {
+        let path = std.path.join(d.root, name)
+        try {
+            if std.sys.Fs.exists(path)? { out.push(std.sys.Fs.read(path)?.to_str()?) }
+        } catch {
+            std.sys.IoError { path, kind } => fail PackerError.Io { why: "$path: ${kind}" },
+            std.Malformed { .. } => fail PackerError.Io { why: "$path is not UTF-8" },
+        }
+    }
+    out
+}
+
+fn write_pack(out: str, files: nx.pack.PackFiles) needs { std.sys.Fs } fails { PackerError } {
+    try {
+        write_files(out, files)?
+    } catch {
+        e => fail PackerError.Io { why: "${e}" },
+    }
+}
+
+fn write_files(out: str, files: nx.pack.PackFiles) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(out, "seg"))?
+    for i in 0..files.segments.len() {
+        std.sys.Fs.write_atomic(std.path.join(out, files.segments[i].0), files.segments[i].1)?
+    }
+    // Last, so an interrupted run leaves no manifest that names missing bytes.
+    std.sys.Fs.write_atomic(std.path.join(out, "manifest.json"), files.manifest)?
+}
+
+/// Builds the app pack of the canonical dataset at `src` into the directory `out`.
+/// `detail_neurons` 0 sizes detail blocks by their raw size instead of a neuron count.
+pub fn pack_dataset(
+    src: str,
+    out: str,
+    zstd: bool,
+    seg_limit: u64,
+    vocab_block: u32 = 8192u32,
+    index_block: u32 = 4096u32,
+    detail_neurons: u32 = 0u32,
+) -> PackReport needs { std.sys.Fs } fails { PackerError } {
+    if vocab_block == 0u32 || index_block == 0u32 { fail PackerError.Pack { why: "block sizes must be positive" } }
+    if seg_limit > nx.pack.SEGMENT_LIMIT { fail PackerError.Pack { why: "seg-limit is above the format's limit" } }
+    let d = open_dataset(src)?
+    let blocks = blocks_of(d.descriptor)
+    let model = read_model(d, blocks)?
+    let moe = for i in 0..d.descriptor.layer_specs.len() {
+        if d.descriptor.layer_specs[i].experts > 0u32 { break true }
+    } else {
+        false
+    }
+    let stat_names = model.stats.clone()
+    let w = nx.pack.PackWriter.new(seg_limit)
+    let tiers: Vec<(str, u64)> = Vec.new()
+    let overview = build_overview(blocks, model.neurons)
+    add_chunk(mut w, "overview", "overview", "overview", 1u16, overview.to_columns(), zstd, mut tiers)?
+
+    // Map chunks go into the writer as they are built; detail chunks follow them in the pack.
+    let failures = Failures.new()
+    let window = LinkWindow.new(blocks.len())
+    let detail = DetailBuilder.new(detail_neurons)
+    let postings: Vec<Posting> = Vec.new()
+    for b in 0..blocks.len() {
+        let block = blocks[b]
+        let links = window.links_of(d, blocks, b, mut failures)
+        let (lens, stats) = try { read_shard_rows(d, block, model)? } catch {
+            Reject { why } => fail PackerError.Input { file: "block $b", why, others: Vec.new() },
+        }
+        let stat_ids: Vec<u16> = Vec.new()
+        for name in stats.names {
+            for i in 0..stat_names.len() {
+                if stat_names[i] == name {
+                    stat_ids.push(i.to_u16())
+                    break
+                }
+            }
+        }
+        add_postings(mut postings, lens, model.vocab)
+        let rows = BlockRows { lens, links, stats }
+        let layer = build_map_layer(block, b.to_u32(), rows, model.neurons, model.vocab, model.default_lens, d.descriptor)
+        add_chunk(mut w, "map", "map_layer", map_key(block, moe), 2u16, layer.to_columns(), zstd, mut tiers)?
+        detail.add_block(block, rows, model.vocab, stat_ids)
+    }
+    failures.raise()?
+    detail.close()
+    for i in 0..detail.done.len() {
+        let key = "D${padded(detail.done[i].first.to_u64(), 10u64)}"
+        add_chunk(mut w, "detail", "detail_block", key, 3u16, detail.done[i].to_columns(), zstd, mut tiers)?
+    }
+
+    let local_count = model.vocab.len()
+    let first = 0u64
+    while first < local_count {
+        let block = build_vocab_block(model.vocab, first, vocab_block.to_u64())
+        add_chunk(mut w, "detail", "vocab_block", "V${padded(first, 8u64)}", 4u16, block.to_columns(), zstd, mut tiers)?
+        first += vocab_block.to_u64()
+    }
+    postings.sort_by { (a: Posting, b: Posting) -> std.Ordering => posting_order(a, b) }
+    let at = 0u64
+    first = 0u64
+    while first < local_count {
+        let count = std.num.min<u64>(index_block.to_u64(), local_count - first)
+        let block = build_token_block(postings, at, first, count)
+        at += block.post_nid.len()
+        add_chunk(mut w, "detail", "token_index", "T${padded(first, 8u64)}", 5u16, block.to_columns(), zstd, mut tiers)?
+        first += index_block.to_u64()
+    }
+
+    let chunks = w.chunks.len()
+    let base = nx.pack.ManifestBase {
+        descriptor_json: d.descriptor_json.clone(),
+        params: nx.pack.Params {
+            link_window: d.link_window,
+            map_tokens_per_pole: TOKENS_PER_POLE.to_u32(),
+            map_links_per_direction: LINKS_PER_DIRECTION.to_u32(),
+            lod_grid: LOD_GRID.to_u32(),
+            xy_scale: XY_SCALE.to_u32(),
+        },
+        lenses: model.lenses.clone(),
+        default_lens: model.default_lens,
+        stats: stat_names,
+        enums: d.enums.clone(),
+        vocab_local_count: local_count.to_u32(),
+        vocab_block,
+        index_block,
+        sources: d.sources.clone(),
+        notices: notices_of(d)?,
+    }
+    let files = try { w.finish(base)? } catch { e => fail PackerError.Pack { why: "${e}" } }
+    write_pack(out, files)?
+    PackReport { tiers, chunks, segments: files.segments.len(), local_vocab: local_count.to_u32() }
+}
+
+struct Options {
+    src: str,
+    out: str,
+    zstd: bool,
+    seg_limit: u64,
+    vocab_block: u32,
+    index_block: u32,
+    detail_neurons: u32,
+}
+
+struct BadArgs { why: str }
+
+fn number(flag: str, value: str, max: u64) -> u64 fails { BadArgs } {
+    let n = try { std.num.parse_u64(value)? } catch { _ => fail BadArgs { why: "$flag: $value is not a number" } }
+    if n == 0u64 || n > max { fail BadArgs { why: "$flag must be in 1..$max" } }
+    n
+}
+
+fn parse_args(args: [str]) -> Options fails { BadArgs } {
+    let o = Options {
+        src: "",
+        out: "",
+        zstd: true,
+        seg_limit: nx.pack.SEGMENT_LIMIT,
+        vocab_block: 8192u32,
+        index_block: 4096u32,
+        detail_neurons: 0u32,
+    }
+    let paths: Vec<str> = Vec.new()
+    let i = 0u64
+    while i < args.len() {
+        let flag = args[i].clone()
+        if !flag.starts_with("--") {
+            paths.push(flag)
+            i += 1u64
+            continue
+        }
+        if i + 1u64 == args.len() { fail BadArgs { why: "$flag needs a value" } }
+        let value = args[i + 1u64].clone()
+        match flag {
+            "--codec" => {
+                if value != "zstd" && value != "none" { fail BadArgs { why: "--codec is zstd or none" } }
+                o.zstd = value == "zstd"
+            }
+            "--seg-limit" => o.seg_limit = number(flag, value, nx.pack.SEGMENT_LIMIT)?,
+            "--vocab-block" => o.vocab_block = number(flag, value, 4_294_967_295u64)?.to_u32(),
+            "--index-block" => o.index_block = number(flag, value, 4_294_967_295u64)?.to_u32(),
+            "--detail-neurons" => o.detail_neurons = number(flag, value, 4_294_967_295u64)?.to_u32(),
+            _ => fail BadArgs { why: "unknown option $flag" },
+        }
+        i += 2u64
+    }
+    if paths.len() != 2u64 { fail BadArgs { why: "expected a dataset directory and a pack directory" } }
+    o.src = paths[0u64].clone()
+    o.out = paths[1u64].clone()
+    o
+}
+
+fn print_report(r: PackReport) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let table = std.bytes.Bytes.new()
+    table.push_str("tier      stored bytes\n")
+    let total = 0u64
+    for i in 0..r.tiers.len() {
+        table.push_str("${r.tiers[i].0}${" ".repeat(10u64 - r.tiers[i].0.len())}${r.tiers[i].1}\n")
+        total += r.tiers[i].1
+    }
+    table.push_str("total     $total\n")
+    table.push_str("${r.chunks} chunks, ${r.segments} segments, ${r.local_vocab} local tokens\n")
+    std.sys.Stdio.write_out(table.view_of())?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let options = try { parse_args(std.os.args())? } catch {
+            BadArgs { why } => {
+                std.sys.Stdio.eprintln(why)
+                std.sys.Stdio.eprintln(USAGE)
+                return 2u8
+            }
+        }
+        try {
+            let report = pack_dataset(
+                options.src,
+                options.out,
+                options.zstd,
+                options.seg_limit,
+                options.vocab_block,
+                options.index_block,
+                options.detail_neurons,
+            )?
+            print_report(report)?
+        } catch {
+            PackerError.Input { file, why, others } => {
+                std.sys.Stdio.eprintln("$file: $why")
+                for i in 0..others.len() { std.sys.Stdio.eprintln("${others[i].0}: ${others[i].1}") }
+                return 1u8
+            }
+            PackerError.Io { why } | PackerError.Pack { why } => {
+                std.sys.Stdio.eprintln(why)
+                return 1u8
+            }
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("$path: ${kind}")
+                return 1u8
+            }
+        }
+        0u8
+    }
 }

@@ -1,0 +1,358 @@
+namespace nx.packer
+
+// The derivation rules of specs/pack-format.md. tools/py/nx_tools/pack_from_dataset.py is the
+// reference: the order of the binary64 operations below is part of the format.
+
+const TOKENS_PER_POLE: u64 = 6u64
+const LINKS_PER_DIRECTION: u64 = 6u64
+const LOD_GRID: u64 = 24u64
+const XY_SCALE: u64 = 65535u64
+const TOP_LIMIT: u64 = 512u64
+const PAD_ID: u32 = 4_294_967_295u32
+
+const DETAIL_TARGET: u64 = 196_608u64
+// The 16-byte header, one 40-byte directory entry per column (15) and the `ids` column.
+const DETAIL_HEADERS: u64 = 624u64
+const LENS_ROW: u64 = 14u64
+const LINK_ROW: u64 = 14u64
+const STAT_ROW: u64 = 11u64
+
+fn quantize_position(value: f32) -> u16 { std.f64.floor(value.to_f64() * 65535.0f64 + 0.5f64).to_u16() }
+
+/// Nearest-rank 99th percentile of `values`, 0 for none.
+fn nearest_rank_p99(mut values: Vec<f64>) -> f64 {
+    if values.is_empty() { return 0.0f64 }
+    values.sort_by { (a: f64, b: f64) -> std.Ordering =>
+        if a < b { std.Ordering.Less } else if b < a { std.Ordering.Greater } else { std.Ordering.Equal }
+    }
+    values[(99u64 * values.len() + 99u64) / 100u64 - 1u64]
+}
+
+fn brightness(kl_max: f64, p99: f64) -> u8 {
+    if p99 <= 0.0f64 { return 0u8 }
+    let clipped = if kl_max > 0.0f64 { kl_max } else { 0.0f64 }
+    let share = clipped / p99
+    let capped = if share < 1.0f64 { share } else { 1.0f64 }
+    std.f64.floor(255.0f64 * capped + 0.5f64).to_u8()
+}
+
+fn quantize_weight(weight: f32, scale: f32) -> i8 {
+    if scale == 0.0f32 { return 0i8 }
+    let w = weight.to_f64()
+    let size = if w < 0.0f64 { -w } else { w }
+    let magnitude = std.f64.floor(127.0f64 * size / scale.to_f64() + 0.5f64).to_i8()
+    if weight < 0.0f32 { -magnitude } else { magnitude }
+}
+
+/// Position and derived per-neuron values, held for the whole model, indexed by neuron id.
+struct Neurons { x: Vec<u16>, y: Vec<u16>, flags: Vec<u8>, bright: Vec<u8> }
+
+fn rounded_mean(sum: u64, n: u64) -> u8 { ((2u64 * sum + n) / (2u64 * n)).to_u8() }
+
+fn cell_centre(c: u64) -> u16 { (((2u64 * c + 1u64) * XY_SCALE + LOD_GRID) / (2u64 * LOD_GRID)).to_u16() }
+
+fn build_overview(blocks: [Block], neurons: Neurons) -> nx.pack.Overview {
+    let o = nx.pack.Overview {
+        r_supported: Vec.new(),
+        r_bright: Vec.new(),
+        lod_range: Vec.new(),
+        lod_x: Vec.new(),
+        lod_y: Vec.new(),
+        lod_n: Vec.new(),
+        lod_b: Vec.new(),
+        top_id: Vec.new(),
+        top_b: Vec.new(),
+    }
+    let cell_count = LOD_GRID * LOD_GRID
+    for b in 0..blocks.len() {
+        let first = blocks[b].id_base.to_u64()
+        let count = blocks[b].count.to_u64()
+        let supported = 0u32
+        let total = 0u64
+        // Indexed by cy * grid + cx, so walking it gives the (y, x) order of the pack.
+        let members: Vec<u64> = Vec.filled<u64>(cell_count, 0u64)
+        let sums: Vec<u64> = Vec.filled<u64>(cell_count, 0u64)
+        for n in first..first + count {
+            if neurons.flags[n] & 3u8 != 0u8 { supported += 1u32 }
+            total += neurons.bright[n].to_u64()
+            let cx = neurons.x[n].to_u64() * LOD_GRID / (XY_SCALE + 1u64)
+            let cy = neurons.y[n].to_u64() * LOD_GRID / (XY_SCALE + 1u64)
+            members[cy * LOD_GRID + cx] += 1u64
+            sums[cy * LOD_GRID + cx] += neurons.bright[n].to_u64()
+        }
+        o.r_supported.push(supported)
+        o.r_bright.push(rounded_mean(total, count))
+        for cell in 0..cell_count {
+            if members[cell] == 0u64 { continue }
+            o.lod_range.push(b.to_u32())
+            o.lod_x.push(cell_centre(cell % LOD_GRID))
+            o.lod_y.push(cell_centre(cell / LOD_GRID))
+            o.lod_n.push(members[cell].to_u32())
+            o.lod_b.push(rounded_mean(sums[cell], members[cell]))
+        }
+    }
+    // One pass per brightness value visits neurons in (brightness descending, id) order.
+    let level = 256u64
+    while level > 0u64 && o.top_id.len() < TOP_LIMIT {
+        level -= 1u64
+        for n in 0..neurons.bright.len() {
+            if o.top_id.len() == TOP_LIMIT { break }
+            if neurons.bright[n].to_u64() != level { continue }
+            o.top_id.push(n.to_u32())
+            o.top_b.push(neurons.bright[n])
+        }
+    }
+    o
+}
+
+/// One link as seen from `nid`: `dir` 0 when `nid` is the source, 1 when it is the target.
+@derive(Copy)
+struct BlockLink { nid: u32, dir: u8, other: u32, w: f32, kind: u8 }
+
+fn signed_weight(sign: i8, weight: f32) -> f32 {
+    if weight == 0.0f32 { return 0.0f32 }
+    if sign < 0i8 { -weight } else { weight }
+}
+
+/// (neuron, direction, |weight| descending, other neuron, kind).
+fn link_order(a: BlockLink, b: BlockLink) -> std.Ordering {
+    if a.nid != b.nid { return if a.nid < b.nid { std.Ordering.Less } else { std.Ordering.Greater } }
+    if a.dir != b.dir { return if a.dir < b.dir { std.Ordering.Less } else { std.Ordering.Greater } }
+    let wa = std.f32.abs(a.w)
+    let wb = std.f32.abs(b.w)
+    if wa != wb { return if wa > wb { std.Ordering.Less } else { std.Ordering.Greater } }
+    if a.other != b.other { return if a.other < b.other { std.Ordering.Less } else { std.Ordering.Greater } }
+    if a.kind != b.kind { return if a.kind < b.kind { std.Ordering.Less } else { std.Ordering.Greater } }
+    std.Ordering.Equal
+}
+
+/// The lens and link rows of one block that the map and detail tiers share.
+struct BlockRows { lens: LensTable, links: Vec<BlockLink>, stats: StatTable }
+
+/// The end of the run of `nid` that starts at `from` in a column sorted by neuron.
+fn run_end(nids: [u32], from: u64, nid: u32) -> u64 {
+    let end = from
+    while end < nids.len() && nids[end] == nid { end += 1u64 }
+    end
+}
+
+fn build_map_layer(
+    block: Block,
+    index: u32,
+    rows: BlockRows,
+    neurons: Neurons,
+    vocab: LocalVocab,
+    default_lens: u32,
+    d: nx.formats.Descriptor,
+) -> nx.pack.MapLayer {
+    let count = block.count.to_u64()
+    let base = block.id_base.to_u64()
+    let layer = nx.pack.MapLayer {
+        block: index,
+        id_base: block.id_base,
+        n: block.count,
+        x: std.slice.to_vec(neurons.x[base..base + count]),
+        y: std.slice.to_vec(neurons.y[base..base + count]),
+        flags: std.slice.to_vec(neurons.flags[base..base + count]),
+        bright: std.slice.to_vec(neurons.bright[base..base + count]),
+        tok: Vec.filled<u32>(count * 2u64 * TOKENS_PER_POLE, PAD_ID),
+        lnk: Vec.filled<u32>(count * 2u64 * LINKS_PER_DIRECTION, PAD_ID),
+        lnk_w: Vec.filled<i8>(count * 2u64 * LINKS_PER_DIRECTION, 0i8),
+        lnk_scale: 0.0f32,
+    }
+
+    // The rank of a row is its position among the rows of the same (neuron, lens, pole).
+    let rank = 0u64
+    for i in 0..rows.lens.neuron.len() {
+        let same = i > 0u64 && rows.lens.neuron[i - 1u64] == rows.lens.neuron[i]
+            && rows.lens.lens[i - 1u64] == rows.lens.lens[i] && rows.lens.pole[i - 1u64] == rows.lens.pole[i]
+        rank = if same { rank + 1u64 } else { 0u64 }
+        let pole = rows.lens.pole[i]
+        if rows.lens.lens[i] != default_lens || pole > 1u8 || rank >= TOKENS_PER_POLE { continue }
+        let n = (rows.lens.neuron[i] - block.id_base).to_u64()
+        layer.tok[(n * 2u64 + pole.to_u64()) * TOKENS_PER_POLE + rank] = vocab.local(rows.lens.token[i])
+    }
+
+    // The scale covers the kept links only, so they are chosen before anything is quantized.
+    let kept: Vec<(u64, f32)> = Vec.new()
+    let slot_nid = PAD_ID
+    let slot_dir = 0u8
+    let used = 0u64
+    let scale = 0.0f32
+    for i in 0..rows.links.len() {
+        let link = rows.links[i]
+        let .Some(address) = d.address_of(link.other) else { continue }
+        let (_, other_layer, _) = address
+        if other_layer == block.layer { continue }
+        if link.nid != slot_nid || link.dir != slot_dir {
+            slot_nid = link.nid
+            slot_dir = link.dir
+            used = 0u64
+        }
+        if used == LINKS_PER_DIRECTION { continue }
+        let n = (link.nid - block.id_base).to_u64()
+        let at = (n * 2u64 + link.dir.to_u64()) * LINKS_PER_DIRECTION + used
+        layer.lnk[at] = link.other
+        kept.push((at, link.w))
+        if std.f32.abs(link.w) > scale { scale = std.f32.abs(link.w) }
+        used += 1u64
+    }
+    for i in 0..kept.len() { layer.lnk_w[kept[i].0] = quantize_weight(kept[i].1, scale) }
+    layer.lnk_scale = scale
+    layer
+}
+
+fn empty_detail(first: u32) -> nx.pack.DetailBlock {
+    nx.pack.DetailBlock {
+        first,
+        count: 0u32,
+        lens_nid: Vec.new(),
+        lens_id: Vec.new(),
+        lens_pole: Vec.new(),
+        lens_tok: Vec.new(),
+        lens_score: Vec.new(),
+        link_nid: Vec.new(),
+        link_dir: Vec.new(),
+        link_other: Vec.new(),
+        link_w: Vec.new(),
+        link_kind: Vec.new(),
+        stat_nid: Vec.new(),
+        stat_pole: Vec.new(),
+        stat_id: Vec.new(),
+        stat_v: Vec.new(),
+    }
+}
+
+/// Cuts neurons into detail blocks. `neurons_per_block` 0 closes a block once its estimated raw
+/// size reaches DETAIL_TARGET.
+struct DetailBuilder { current: nx.pack.DetailBlock, neurons_per_block: u32, done: Vec<nx.pack.DetailBlock> }
+
+fn DetailBuilder.new(neurons_per_block: u32) -> DetailBuilder {
+    DetailBuilder { current: empty_detail(0u32), neurons_per_block, done: Vec.new() }
+}
+
+fn DetailBuilder.estimate(b: DetailBuilder) -> u64 {
+    DETAIL_HEADERS + LENS_ROW * b.current.lens_nid.len() + LINK_ROW * b.current.link_nid.len()
+        + STAT_ROW * b.current.stat_nid.len()
+}
+
+/// Ends the current neuron, whose rows are already in `current`.
+fn DetailBuilder.end_neuron(mut b: DetailBuilder) {
+    b.current.count += 1u32
+    let full = if b.neurons_per_block > 0u32 {
+        b.current.count == b.neurons_per_block
+    } else {
+        b.estimate() >= DETAIL_TARGET
+    }
+    if full { b.close() }
+}
+
+fn DetailBuilder.close(mut b: DetailBuilder) {
+    if b.current.count == 0u32 { return }
+    let next = empty_detail(b.current.first + b.current.count)
+    b.done.push(std.mem.replace(mut b.current, move next))
+}
+
+/// Appends the rows of one dataset block, neuron by neuron. `stat_ids` maps the shard's
+/// name indices to pack stat ids.
+fn DetailBuilder.add_block(mut b: DetailBuilder, block: Block, rows: BlockRows, vocab: LocalVocab, stat_ids: [u16]) {
+    let lens_at = 0u64
+    let link_at = 0u64
+    let stat_at = 0u64
+    for n in block.id_base..block.id_base + block.count {
+        let lens_end = run_end(rows.lens.neuron, lens_at, n)
+        for i in lens_at..lens_end {
+            b.current.lens_nid.push(n)
+            b.current.lens_id.push(rows.lens.lens[i].to_u8())
+            b.current.lens_pole.push(rows.lens.pole[i])
+            b.current.lens_tok.push(vocab.local(rows.lens.token[i]))
+            b.current.lens_score.push(rows.lens.score[i])
+        }
+        lens_at = lens_end
+        while link_at < rows.links.len() && rows.links[link_at].nid == n {
+            let link = rows.links[link_at]
+            b.current.link_nid.push(n)
+            b.current.link_dir.push(link.dir)
+            b.current.link_other.push(link.other)
+            b.current.link_w.push(link.w)
+            b.current.link_kind.push(link.kind)
+            link_at += 1u64
+        }
+        let stat_end = run_end(rows.stats.neuron, stat_at, n)
+        for i in stat_at..stat_end {
+            b.current.stat_nid.push(n)
+            b.current.stat_pole.push(rows.stats.pole[i])
+            b.current.stat_id.push(stat_ids[rows.stats.stat[i].to_u64()])
+            b.current.stat_v.push(rows.stats.value[i].to_f32())
+        }
+        stat_at = stat_end
+        b.end_neuron()
+    }
+}
+
+/// One lens row seen from its token.
+@derive(Copy)
+struct Posting { token: u32, lens: u8, rank: u32, nid: u32, pole: u8 }
+
+/// (token, lens, rank in the neuron's list, neuron, pole).
+fn posting_order(a: Posting, b: Posting) -> std.Ordering {
+    if a.token != b.token { return if a.token < b.token { std.Ordering.Less } else { std.Ordering.Greater } }
+    if a.lens != b.lens { return if a.lens < b.lens { std.Ordering.Less } else { std.Ordering.Greater } }
+    if a.rank != b.rank { return if a.rank < b.rank { std.Ordering.Less } else { std.Ordering.Greater } }
+    if a.nid != b.nid { return if a.nid < b.nid { std.Ordering.Less } else { std.Ordering.Greater } }
+    if a.pole != b.pole { return if a.pole < b.pole { std.Ordering.Less } else { std.Ordering.Greater } }
+    std.Ordering.Equal
+}
+
+fn add_postings(mut out: Vec<Posting>, t: LensTable, vocab: LocalVocab) {
+    let rank = 0u32
+    for i in 0..t.neuron.len() {
+        let same = i > 0u64 && t.neuron[i - 1u64] == t.neuron[i] && t.lens[i - 1u64] == t.lens[i]
+            && t.pole[i - 1u64] == t.pole[i]
+        rank = if same { rank + 1u32 } else { 0u32 }
+        out.push(Posting {
+            token: vocab.local(t.token[i]),
+            lens: t.lens[i].to_u8(),
+            rank,
+            nid: t.neuron[i],
+            pole: t.pole[i],
+        })
+    }
+}
+
+fn build_vocab_block(vocab: LocalVocab, first: u64, size: u64) -> nx.pack.VocabBlock {
+    let count = std.num.min<u64>(size, vocab.len() - first)
+    let global: Vec<u32> = Vec.new()
+    let txt_off: Vec<u32> = Vec.new()
+    let txt = std.bytes.Bytes.new()
+    txt_off.push(0u32)
+    for i in first..first + count {
+        global.push(vocab.global[i])
+        txt.push_str(vocab.texts[i])
+        txt_off.push(txt.len().to_u32())
+    }
+    nx.pack.VocabBlock { first: first.to_u32(), global, txt_off, txt: txt.into_vec() }
+}
+
+/// `postings` is sorted by `posting_order`; `from` is where the block's first token starts.
+fn build_token_block(postings: [Posting], start: u64, first: u64, count: u64) -> nx.pack.TokenIndexBlock {
+    let from = start
+    let b = nx.pack.TokenIndexBlock {
+        first: first.to_u32(),
+        post_off: Vec.new(),
+        post_nid: Vec.new(),
+        post_lens: Vec.new(),
+        post_pole: Vec.new(),
+    }
+    b.post_off.push(0u32)
+    for token in first..first + count {
+        while from < postings.len() && postings[from].token.to_u64() == token {
+            b.post_nid.push(postings[from].nid)
+            b.post_lens.push(postings[from].lens)
+            b.post_pole.push(postings[from].pole)
+            from += 1u64
+        }
+        b.post_off.push(b.post_nid.len().to_u32())
+    }
+    b
+}

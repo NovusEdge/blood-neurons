@@ -69,8 +69,9 @@ def _stat_rows(neuron):
         yield (neuron, 1, "supported_BH", float(neuron % 4 == 0))
 
 
-def build(root, bad_link: bool = False) -> None:
-    """Write the dataset into `root`. `bad_link` sets link_window to 0, so links into layer 1 break it."""
+def build(root, bad_link: bool = False, unsorted: bool = False) -> None:
+    """Write the dataset into `root`. `bad_link` sets link_window to 0, so links into layer 1 break it;
+    `unsorted` swaps the first two lens rows of layer 0, with the manifest hash matching the file."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     descriptor_bytes = DESCRIPTOR.read_bytes()
@@ -96,8 +97,10 @@ def build(root, bad_link: bool = False) -> None:
         table("neurons", layer, [(n, layer, 0, n % WIDTH, "mlp") for n in neurons])
         xy = np.array([((i % 4 + 0.5) / 4, (i // 4 + 0.5) / 2) for i in range(WIDTH)], dtype="<f4")
         listed("layout", layer, *DS.write_layout(root, layer, xy, np.arange(WIDTH), "4x2", method="tiny-grid"))
-        table("lens", layer, sorted((row for n in neurons for row in _lens_rows(n)),
-                                    key=lambda r: (r[1], r[0], r[2], r[3])))
+        lens = sorted((row for n in neurons for row in _lens_rows(n)), key=lambda r: (r[1], r[0], r[2], r[3]))
+        if unsorted and layer == 0:
+            lens[0], lens[1] = lens[1], lens[0]
+        table("lens", layer, lens)
         table("links", layer, [row for n in neurons if layer + 1 < LAYERS for row in _link_rows(n)])
         table("stats", layer, [row for n in neurons for row in _stat_rows(n)])
 
@@ -112,4 +115,4 @@ def build(root, bad_link: bool = False) -> None:
 
 
 if __name__ == "__main__":
-    build(sys.argv[1])
+    build(sys.argv[1], unsorted="--unsorted" in sys.argv[2:])
