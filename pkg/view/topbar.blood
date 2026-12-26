@@ -1,0 +1,51 @@
+namespace nx.view
+
+priv fn draw_topbar(s: nx.app.State, u: UiState, mut v: ui.View<ViewMsg>) {
+    let bar = surface_style(mut v)
+    let active = active_style(mut v)
+    v.row("topbar", ui.Box { w: .Fill, h: .Fixed { pt: TOPBAR_H }, gap: 6.0, align: .Center, style: bar }, |mut v| {
+        for i in 0..u.registry.len() {
+            let entry = "${u.registry[i].name} ${u.registry[i].variant}"
+            let style = if s.manifest is .Some(m) && m.descriptor_hash == u.registry[i].descriptor_hash {
+                active
+            } else {
+                ui.StyleId.none()
+            }
+            v.button_styled("model${i}", entry, style, .PickModel { i: i.to_u32() })
+        }
+        v.field("search", "Search tokens", u.query_draft, ui.FieldSpec { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 30.0 } },
+            |move text: str| -> ViewMsg { .Draft { text } })
+        v.on_key(.Enter, ui.Mods {}, .Cmd { c: nx.app.Command.Search { query: u.query_draft.clone() } })
+        if s.manifest is .Some(m) {
+            for i in 0..m.lenses.len() {
+                let style = if m.lenses[i].id == s.lens { active } else { ui.StyleId.none() }
+                v.button_styled("lens${i}", m.lenses[i].name, style,
+                    .Cmd { c: nx.app.Command.SetLens { lens: m.lenses[i].id } })
+            }
+        }
+        v.button_styled("plain", "Plain", if s.mode == .Plain { active } else { ui.StyleId.none() },
+            .Cmd { c: nx.app.Command.SetMode { mode: .Plain } })
+        v.button_styled("supported", "Supported", if s.mode == .Supported { active } else { ui.StyleId.none() },
+            .Cmd { c: nx.app.Command.SetMode { mode: .Supported } })
+        v.button("zoom_in", "+", .Cmd { c: zoom_step(true) })
+        v.button("zoom_out", "-", .Cmd { c: zoom_step(false) })
+        v.button_styled("hud", "HUD", if u.hud { active } else { ui.StyleId.none() }, .ToggleHud)
+        v.label(engine_status(s.engine))
+    })
+}
+
+fn engine_status(e: nx.app.EngineState) -> str {
+    match e {
+        .None => "engine: none",
+        .Loading => "engine: connecting",
+        .Failed { message } => "engine: failed, $message",
+        .Connected { kind, fields, synthetic } => {
+            let how = match kind {
+                .Exact => "connected, exact",
+                .Marked => "connected, mismatch: ${std.text.join(fields, ", ")}",
+                .Blocked => "blocked: ${std.text.join(fields, ", ")}",
+            }
+            if synthetic { "engine: $how (recorded)" } else { "engine: $how" }
+        }
+    }
+}

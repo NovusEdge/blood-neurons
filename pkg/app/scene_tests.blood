@@ -1,0 +1,180 @@
+namespace nx.app
+
+const TINY: str = "specs/fixtures/pack/tiny_zstd"
+
+test "scene has one point per loaded neuron" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let _ = apply(mut s, .OpenPack { url: "pack://tiny" })
+        settle(mut s, "specs/fixtures/pack/tiny_zstd")?
+        let sc = Scene {}
+        build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+        assert sc.pts.pos.len() == 16u64
+        assert sc.neuron_at(3u32) == .Some(3u32)
+    }
+}
+
+test "rebuild is skipped when nothing changed" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let _ = apply(mut s, .OpenPack { url: "pack://tiny" })
+        settle(mut s, "specs/fixtures/pack/tiny_zstd")?
+        let sc = Scene {}
+        build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+        let before = std.perf.heap_allocs()
+        build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+        assert std.perf.heap_allocs() == before
+    }
+}
+
+test "budget thins points but keeps the selection" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let _ = apply(mut s, .OpenPack { url: "pack://tiny" })
+        settle(mut s, "specs/fixtures/pack/tiny_zstd")?
+        let _ = apply(mut s, .Select { id: .Some(13u32) })
+        settle(mut s, "specs/fixtures/pack/tiny_zstd")?
+        let sc = Scene {}
+        build_scene(mut sc, s, 4u64)
+        assert sc.pts.pos.len() <= 6u64
+        assert sc.ids.contains(13u32)
+    }
+}
+
+// The hash alone keeps 13 at this budget and drops 8.
+test "a selected neuron survives a budget that would drop it" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, TINY)?
+        let sc = Scene {}
+        build_scene(mut sc, s, 4u64)
+        assert !sc.ids.contains(8u32)
+        let _ = apply(mut s, .Select { id: .Some(8u32) })
+        build_scene(mut sc, s, 4u64)
+        assert sc.ids.contains(8u32)
+    }
+}
+
+test "selected neuron links become lines" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let _ = apply(mut s, .OpenPack { url: "pack://tiny" })
+        settle(mut s, "specs/fixtures/pack/tiny_zstd")?
+        let _ = apply(mut s, .Select { id: .Some(0u32) })
+        settle(mut s, "specs/fixtures/pack/tiny_zstd")?
+        let sc = Scene {}
+        build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+        assert sc.lines.len() > 0u64          // make_tiny_dataset gives neuron 0 links to layer 1
+    }
+}
+
+// make_tiny_dataset: neuron 0 has positive links to 8 and 1, negative ones to 9 and 8. The same
+// layer link to 1 is only in the detail tier, so it tells the two sources apart.
+test "lines come from the detail block, coloured by sign, and from the map tier without it" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, TINY)?
+        let _ = apply(mut s, .Select { id: .Some(0u32) })
+        let sc = Scene {}
+        build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+        assert sc.lines.len() == 3u64
+        settle(mut s, TINY)?
+        build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+        assert sc.lines.len() == 4u64
+        let negative = 0u64
+        for line in sc.lines {
+            if line.color.r > line.color.g { negative += 1u64 }
+        }
+        assert negative == 2u64
+    }
+}
+
+test "supported mode dims only the unsupported neurons" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, TINY)?
+        let plain = Scene {}
+        build_scene(mut plain, s, POINT_BUDGET_NATIVE)
+        let _ = apply(mut s, .SetMode { mode: .Supported })
+        let supported = Scene {}
+        build_scene(mut supported, s, POINT_BUDGET_NATIVE)
+        // supported_BH holds for even neurons; 7 is not in the catalog.
+        assert supported.pts.color[4u64] == plain.pts.color[4u64]
+        assert supported.pts.color[13u64] != plain.pts.color[13u64]
+    }
+}
+
+test "a block without its map chunk is drawn from the overview cells" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let _ = apply(mut s, .OpenPack { url: "pack://tiny" })
+        // The manifest, then the overview: the map chunks are queued and not yet answered.
+        serve(mut s, TINY, "")?
+        let _ = update(mut s, .Pump)
+        serve(mut s, TINY, "")?
+        let _ = update(mut s, .Pump)
+        let sc = Scene {}
+        build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+        assert sc.pts.pos.len() > 0u64
+        assert sc.neuron_at(0u32) == .None
+    }
+}
+
+test "hover picks the neuron under the pointer" {
+    provide { std.sys.Host } {
+        let s = State.new(.Native)
+        let _ = apply(mut s, .OpenPack { url: "pack://tiny" })
+        settle(mut s, "specs/fixtures/pack/tiny_zstd")?
+        let _ = apply(mut s, .Resize { w: 320u32, h: 180u32 })
+        let sc = Scene {}
+        build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+        let f = nx.render.Frame.new()
+        let _ = f.resize(320u32, 180u32)
+        nx.render.render(mut f, s.cam, sc.pts, sc.lines)
+        let .Some((x, y, _)) = f.screen_of(5u64) else {
+            assert false
+            return
+        }
+        hover_at(mut s, sc, f, x, y)
+        assert s.hover == .Some(sc.neuron_at(5u32) ?? 99u32)
+    }
+}
+
+// make_tiny_dataset's lens rows name token `USED_TOKENS[index % 30]`, and " cat" (tokenizer id 5)
+// is USED_TOKENS[3]. Computing the neurons from that formula keeps this independent of the index.
+fn neurons_listing_cat() -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    for neuron in 0..16u32 {
+        let listed = false
+        for pole in 0..2u32 {
+            for rank in 0..3u32 {
+                if (neuron + pole * 16u32 + rank) % 30u32 == 3u32 { listed = true }
+                if rank < 2u32 && (neuron + pole * 16u32 + rank + 8u32) % 30u32 == 3u32 { listed = true }
+            }
+        }
+        if listed { out.push(neuron) }
+    }
+    out
+}
+
+test "search hits are the neurons that list the token, marked in the scene" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, TINY)?
+        let _ = apply(mut s, .Search { query: "cat" })
+        settle(mut s, TINY)?
+        assert !s.search_wait
+        let found = s.hits.clone()
+        found.sort()
+        assert found == neurons_listing_cat()
+        for i in 0..s.hits.len() {
+            assert s.token_text(s.search_tokens[i]) == .Some(" cat")
+        }
+
+        let sc = Scene {}
+        build_scene(mut sc, s, 1u64)
+        for id in found { assert sc.ids.contains(id) }
+
+        // Every block is loaded now, so no reply will arrive to finish this one.
+        let _ = apply(mut s, .ClearSearch)
+        let _ = apply(mut s, .Search { query: "cat" })
+        assert !s.search_wait
+        assert s.hits.len() == found.len()
+    }
+}

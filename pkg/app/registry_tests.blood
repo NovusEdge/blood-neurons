@@ -1,0 +1,48 @@
+namespace nx.app
+
+fn entry(pack: str, hash: str) -> str {
+    "{\"name\":\"m\",\"variant\":\"v\",\"descriptor_hash\":\"$hash\",\"neurons\":16,\"pack\":\"$pack\"}"
+}
+
+fn registry_of(format: str, version: u32, models: str) -> Vec<u8> {
+    std.bytes.of_str("{\"format\":\"$format\",\"version\":$version,\"models\":[$models]}")
+}
+
+fn refusal(b: [u8]) -> str {
+    match try parse_registry(b) {
+        .Ok(_) => "",
+        .Err(.TooNew { .. }) => "too new",
+        .Err(e) => "$e",
+    }
+}
+
+const HASH: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+test "the fixture parses to one entry" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("specs/fixtures/registry/one.json")?
+        let models = parse_registry(bytes)?
+        assert models.len() == 1u64
+        assert models[0u64].neurons == 294912u32
+        assert models[0u64].pack == "qwen3.5-4b/bf16/"
+    }
+}
+
+test "a wrong format, a newer version and a missing member are refused" {
+    assert refusal(registry_of("nx.pack", 1u32, "")).contains("format")
+    assert refusal(registry_of("nx.registry", 2u32, "")) == "too new"
+    assert refusal(registry_of("nx.registry", 1u32, "{\"name\":\"m\"}")).contains("descriptor_hash")
+}
+
+test "an entry that points outside the registry's directory is refused" {
+    let outside = ["https://evil.example/p/", "//evil.example/p/", "/p/", "../p/", "a/../../p/",
+        "%2e%2e/p/", "..\\\\p", ""]
+    for pack in outside {
+        assert refusal(registry_of("nx.registry", 1u32, entry(pack, HASH))).contains("pack")
+    }
+    assert refusal(registry_of("nx.registry", 1u32, entry("qwen/bf16/", HASH))) == ""
+}
+
+test "a descriptor hash that is not 64 lowercase hex characters is refused" {
+    assert refusal(registry_of("nx.registry", 1u32, entry("p/", "abc"))).contains("descriptor_hash")
+}
