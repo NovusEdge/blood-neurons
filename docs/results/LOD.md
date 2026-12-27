@@ -75,4 +75,4 @@ Binary SHA-256 `955f532f58cee1ee5efa77e2cabfd36a146691535de7ff827bc59a7e8148b63f
 
 ## For the GPU pass
 
-`build_scene` can change `Scene.pts.color`, `.size`, `.look` and `Scene.lines` while `built_rev` stays the same. A GPU upload keyed only on `built_rev` misses the hover; key it on `State.rev`. `Look.lod`, `Look.max_points` and `Points`' baked images are read by the CPU renderer only.
+`build_scene` can change `Scene.pts.color`, `.size`, `.look` and `Scene.lines` while `built_rev` stays the same. A GPU upload keyed only on `built_rev` misses the hover; key it on `State.rev`. The GPU pass reads `Look.lod`, `Look.max_points` and the baked images since `GPUPERF.md`.

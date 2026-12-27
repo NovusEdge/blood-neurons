@@ -1,6 +1,8 @@
 namespace nx.native
 
 const NS_PER_MS: u64 = 1_000_000u64
+// How long a frame goes on baking layer images after its first one.
+const BAKE_SLICE_NS: u64 = 4_000_000u64
 // `nx.app.hover_at`'s reach.
 const PICK_RADIUS_PX: f32 = 8.0
 
@@ -33,7 +35,16 @@ struct Times {
     scene: Vec<u64> = [],
     /// The frames of `scene` that rebuilt it.
     rebuild: Vec<u64> = [],
+    /// The frames that baked layer images, and what that took.
+    bake: Vec<u64> = [],
     splat: Vec<u64> = [],
+    /// The parts of `splat` in the frames the GPU drew.
+    gpu_plan: Vec<u64> = [],
+    gpu_upload: Vec<u64> = [],
+    gpu_submit: Vec<u64> = [],
+    gpu_wait: Vec<u64> = [],
+    /// The most layers any frame drew as images.
+    most_images: u64 = 0u64,
     upload: Vec<u64> = [],
     view: Vec<u64> = [],
     present: Vec<u64> = [],
@@ -133,10 +144,44 @@ fn Screen.paint(mut sc: Screen, s: nx.app.State) needs { nx.gpu.Gpu, std.sys.Std
             sc.gpu = .Some(r)
             return
         }
-        std.sys.Stdio.eprintln("renderer: the GPU failed, using the CPU")
-        r.close()
+        drop_gpu(r)
     }
     splat(mut sc.frame, sc.scene, s)
+}
+
+fn drop_gpu(move r: nx.gpu.Renderer) needs { nx.gpu.Gpu, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("renderer: the GPU failed, using the CPU")
+    r.close()
+}
+
+// The GPU hands out each image a frame late, so once nothing moves the newest one has to be
+// fetched. Returns true when `frame` changed.
+fn Screen.catch_up(mut sc: Screen, s: nx.app.State) -> bool needs { nx.gpu.Gpu, std.sys.Stdio, std.tasks.Tasks } {
+    let .Some(r) = std.mem.take(mut sc.gpu) else { return false }
+    if !r.is_behind() {
+        sc.gpu = .Some(r)
+        return false
+    }
+    if r.finish(mut sc.frame) {
+        sc.gpu = .Some(r)
+    } else {
+        drop_gpu(r)
+        splat(mut sc.frame, sc.scene, s)
+    }
+    true
+}
+
+fn Screen.is_behind(sc: Screen) -> bool {
+    let .Some(r) = sc.gpu else { return false }
+    r.is_behind()
+}
+
+fn Screen.show(mut sc: Screen, mut r: ui.app.Runner<ui.app.Main, nx.view.ViewMsg>, mut h: Host) needs { ui.WindowHost } {
+    let image = h.image
+    let _ = r.with_window(ui.app.MAIN, |mut win: ui.Window| {
+        image = win.replace_image(image, sc.frame.rgba.view_of(), sc.frame.w.to_u64(), sc.frame.h.to_u64())
+    })
+    h.image = image
 }
 
 fn Screen.close(mut sc: Screen) needs { nx.gpu.Gpu } {
@@ -188,20 +233,27 @@ fn Screen.refresh(
     let (_, width, height) = found
     let _ = nx.app.apply(mut h.s, .Resize { w: width, h: height })
     let resized = sc.frame.resize(width, height)
-    if !force && !resized && h.s.rev == sc.drawn_rev { return false }
+    if !force && !resized && h.s.rev == sc.drawn_rev && !sc.scene.is_baking() {
+        if !sc.catch_up(h.s) { return false }
+        sc.show(mut r, mut h)
+        h.repick = true
+        return true
+    }
 
     let rebuilt = sc.scene.built_rev != h.s.scene_rev
     let start = std.perf.now_ns()
-    nx.app.build_scene(mut sc.scene, h.s, nx.app.POINT_BUDGET_NATIVE)
+    nx.app.start_scene(mut sc.scene, h.s, nx.app.POINT_BUDGET_NATIVE)
     let built = std.perf.now_ns()
+    // Not in the frame that rebuilt, which is long enough already.
+    if !rebuilt && sc.scene.is_baking() {
+        while sc.scene.bake_next() && std.perf.now_ns() - built < BAKE_SLICE_NS {}
+        sc.times.bake.push(std.perf.now_ns() - built)
+    }
+    let baked = std.perf.now_ns()
     sc.paint(h.s)
     let rendered = std.perf.now_ns()
-    let image = h.image
-    let _ = r.with_window(ui.app.MAIN, |mut win: ui.Window| {
-        image = win.replace_image(image, sc.frame.rgba.view_of(), sc.frame.w.to_u64(), sc.frame.h.to_u64())
-    })
+    sc.show(mut r, mut h)
     let uploaded = std.perf.now_ns()
-    h.image = image
     h.u.points = sc.scene.pts.pos.len()
     sc.drawn_rev = h.s.rev
     // A zoom, pan or flight moves neurons under a pointer that stayed put.
@@ -210,8 +262,15 @@ fn Screen.refresh(
 
     sc.times.scene.push(built - start)
     if rebuilt { sc.times.rebuild.push(built - start) }
-    sc.times.splat.push(rendered - built)
+    sc.times.splat.push(rendered - baked)
     sc.times.upload.push(uploaded - rendered)
+    sc.times.most_images = std.num.max(sc.times.most_images, sc.frame.image_blocks())
+    if sc.gpu is .Some(gpu) {
+        sc.times.gpu_plan.push(gpu.times.plan_ns)
+        sc.times.gpu_upload.push(gpu.times.upload_ns)
+        sc.times.gpu_submit.push(gpu.times.submit_ns)
+        sc.times.gpu_wait.push(gpu.times.wait_ns)
+    }
     true
 }
 
@@ -252,7 +311,12 @@ fn hundredths(ms: f64) -> str {
 fn print_times(t: Times) needs { std.sys.Stdio } {
     print_phase("scene build      ", t.scene)
     print_phase("  rebuilt        ", t.rebuild)
+    print_phase("image bake       ", t.bake)
     print_phase("splat            ", t.splat)
+    print_phase("  gpu plan+count ", t.gpu_plan)
+    print_phase("  gpu upload     ", t.gpu_upload)
+    print_phase("  gpu submit     ", t.gpu_submit)
+    print_phase("  gpu wait       ", t.gpu_wait)
     print_phase("upload           ", t.upload)
     print_phase("ui draw (view)   ", t.view)
     print_phase("present and rest ", t.present)
@@ -304,7 +368,8 @@ fn run_interactive(a: Args) -> u8 needs { nx.gpu.Gpu, std.tasks.Tasks, ui.Window
             r.invalidate(ui.app.MAIN)
         }
         // The runner sleeps in its event poll, so it may only sleep long when nothing is due.
-        let wait_ms = if !h.s.outbox.is_empty() || !h.s.inbox.is_empty() || h.s.rev != screen.drawn_rev {
+        let unfinished = h.s.rev != screen.drawn_rev || screen.scene.is_baking() || screen.is_behind()
+        let wait_ms = if !h.s.outbox.is_empty() || !h.s.inbox.is_empty() || unfinished {
             0u64
         } else if h.s.cam_goal.is_some() {
             nx.app.TICK_MS
@@ -402,7 +467,7 @@ fn run_bench(a: Args, frames: u64) -> u8 needs { nx.gpu.Gpu, std.tasks.Tasks, ui
     screen.close()
     let surface = if headless { "headless" } else { "window" }
     std.sys.Stdio.eprintln("bench: ${screen.times.whole.len()} frames, $surface ${a.w}x${a.h} pt, map ${screen.frame.w}x${screen.frame.h} px, drawn by the $renderer")
-    std.sys.Stdio.eprintln("map chunks $ready of ${h.s.map_slots.len()}, points $fewest to $most")
+    std.sys.Stdio.eprintln("map chunks $ready of ${h.s.map_slots.len()}, points $fewest to $most, up to ${screen.times.most_images} layers as images")
     print_times(screen.times)
     print_bands(screen.times, bands)
     0u8

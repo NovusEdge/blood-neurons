@@ -76,11 +76,13 @@ pub fn Points.bake(mut p: Points, ranges: [(u64, u64)]) {
     p.groups.clear()
     for r in ranges {
         let (start, end) = r
-        if bake_one(p, start, end) is .Some(image) { p.groups.push(image) }
+        if p.image_of(start, end) is .Some(image) { p.groups.push(image) }
     }
 }
 
-fn bake_one(p: Points, start: u64, end: u64) -> Option<Impostor> {
+/// The image of the points `start..end`, None when they do not lie flat. With `set_images` this
+/// is `bake` in steps, for a caller that cannot stall a frame for all of it.
+pub fn Points.image_of(p: Points, start: u64, end: u64) -> Option<Impostor> {
     if end <= start { return .None }
     let low = p.pos[start]
     let high = p.pos[start]
@@ -168,6 +170,9 @@ fn bake_one(p: Points, start: u64, end: u64) -> Option<Impostor> {
     let mean = [total[0u64] / n, total[1u64] / n, total[2u64] / n]
     .Some(Impostor { start, end, count, plane_x: low.x, y0, z0, height, width, spacing, levels, mean, cells })
 }
+
+/// Replaces the images, which must be in the order of their ranges.
+pub fn Points.set_images(mut p: Points, move images: Vec<Impostor>) { p.groups = images }
 
 // Level `k` summed two by two. A texel of the result covers four of its parent's, so sampling it
 // divides by its own area and the light is the same.

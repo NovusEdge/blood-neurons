@@ -157,40 +157,59 @@ struct Tally {
     tiles: Vec<u8> = [],
 }
 
-// Every point, not a sample: the few spheres near the eye carry most of `disc_taps`, and an
-// estimate of it sizes every sphere wrongly and differently on each camera move.
-fn count(mut t: Tally, v: View, pts: nx.render.Points, first: u64, end: u64) {
+// Counts the drawn instances `first..end`, counting along `ranges`. An instance past the points
+// is a repeat of point `extras[instance - points]`.
+//
+// Every drawn point, not a sample: the few spheres near the eye carry most of `disc_taps`, and
+// an estimate of it sizes every sphere wrongly and differently on each camera move.
+fn count(mut t: Tally, v: View, pts: nx.render.Points, ranges: [Range], extras: [u64], first: u64, end: u64) {
     let look = pts.look
     let min_px = min_px_of(look)
     let columns = ((v.w + TILE - 1) / TILE).to_i32()
     let rows = ((v.h + TILE - 1) / TILE).to_i32()
+    let n = pts.pos.len()
     t.tiles = Vec.filled((columns * rows).to_u64(), 0u8)
-    for i in first..end {
-        let size = pts.size[i]
-        let .Some(s) = v.see(look, pts.pos[i], size) else { continue }
-        t.visible += 1u64
-        let wanted = std.num.max(s.base, min_px)
-        if look.style != .Glow && wanted >= SPHERE_FROM {
-            t.disc_taps += ((2 * wanted + 1) * (2 * wanted + 1)).to_u64()
+    let before = 0u64
+    for r in ranges {
+        let after = before + r.count.to_u64()
+        for k in std.num.max(first, before)..std.num.min(end, after) {
+            let instance = r.first.to_u64() + (k - before)
+            let i = if instance < n { instance } else { extras[instance - n] }
+            let size = pts.size[i]
+            let .Some(s) = v.see(look, pts.pos[i], size) else { continue }
+            t.visible += 1u64
+            let wanted = std.num.max(s.base, min_px)
+            if look.style != .Glow && wanted >= SPHERE_FROM {
+                t.disc_taps += ((2 * wanted + 1) * (2 * wanted + 1)).to_u64()
+            }
+            if size != 0u8 { continue }
+            t.fades[s.base.to_u64()] += fade_of(v.target_depth, s.depth, size)
+            let column = std.num.clamp(s.x >> 6, 0i32, columns - 1)
+            let row = std.num.clamp(s.y >> 6, 0i32, rows - 1)
+            t.tiles[(row * columns + column).to_u64()] = 1u8
         }
-        if size != 0u8 { continue }
-        t.fades[s.base.to_u64()] += fade_of(v.target_depth, s.depth, size)
-        let column = std.num.clamp(s.x >> 6, 0i32, columns - 1)
-        let row = std.num.clamp(s.y >> 6, 0i32, rows - 1)
-        t.tiles[(row * columns + column).to_u64()] = 1u8
+        before = after
     }
 }
 
-fn crowd_of(v: View, pts: nx.render.Points) -> Crowd needs { std.tasks.Tasks } {
+// The crowd of the instances in `ranges` and of the blocks `frame` planned as images.
+fn crowd_of(
+    v: View,
+    frame: nx.render.Frame,
+    pts: nx.render.Points,
+    ranges: [Range],
+    extras: [u64],
+) -> Crowd needs { std.tasks.Tasks } {
     let look = pts.look
     let min_px = min_px_of(look)
-    let n = pts.pos.len()
+    let n = 0u64
+    for r in ranges { n += r.count.to_u64() }
     let share_size = (n + CROWD_PARTS - 1) / CROWD_PARTS
     let parts: Vec<Tally> = Vec.new()
     for _ in 0..CROWD_PARTS { parts.push(Tally {}) }
     std.tasks.par_for_chunks_mut(mut parts, 1u64, |part: u64, mut out: [Tally]| {
         let first = std.num.min(part * share_size, n)
-        count(mut out[0u64], v, pts, first, std.num.min(first + share_size, n))
+        count(mut out[0u64], v, pts, ranges, extras, first, std.num.min(first + share_size, n))
     })
     let visible = 0u64
     let disc_taps = 0u64
@@ -202,6 +221,8 @@ fn crowd_of(v: View, pts: nx.render.Points) -> Crowd needs { std.tasks.Tasks } {
         for base in 0..97u64 { fades[base] += parts[p].fades[base] }
         for t in 0..tiles.len() { tiles[t] = std.num.max(tiles[t], parts[p].tiles[t]) }
     }
+    // The blocks drawn as images still count as their points would.
+    visible += frame.image_crowd(pts, mut tiles.view_of_mut(), mut fades)
 
     let side = std.f32.sqrt(TAP_BUDGET / std.num.max(visible, 1u64).to_f32())
     let cap = std.num.clamp(((side - 1.0) * 0.5).to_i32(), 1i32, MAX_RADIUS)

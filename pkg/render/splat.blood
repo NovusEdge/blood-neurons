@@ -262,8 +262,32 @@ fn project(mut f: Frame, view: View, target_depth: f32, pts: Points) -> Crowd {
     f.projected = n
     // The blocks drawn as images still count as their points would, so that nothing else on
     // screen changes brightness or size when one switches.
+    visible += count_images(f.plan.view_of(), view, target_depth, f.w, f.h, pts, mut f.tiles.view_of_mut(), mut fades)
+    let (floor, ceiling) = crowd_limits(pts.look, visible)
+    let share = DISC_BUDGET / std.num.max(disc_taps, 1u64).to_f32()
+    let disc_scale = (std.f32.min(std.f32.sqrt(share), 1.0) * 256.0).to_i32()
+    Crowd { floor, ceiling, disc_scale, fades }
+}
+
+// What the blocks drawn as images add to the exposure: marks their tiles and fades, and returns
+// how many points they put on screen.
+fn count_images(
+    plan: [u8],
+    view: View,
+    target_depth: f32,
+    w: u32,
+    h: u32,
+    pts: Points,
+    mut tiles: [u8],
+    mut fades: [u64; 97],
+) -> u64 {
+    let width = w.to_f32()
+    let height = h.to_f32()
+    let columns = ((w + TILE - 1) / TILE).to_i32()
+    let rows = ((h + TILE - 1) / TILE).to_i32()
+    let visible = 0u64
     for k in 0..pts.groups.len() {
-        if f.plan[k] != AS_IMAGE { continue }
+        if plan[k] != AS_IMAGE { continue }
         for cell in pts.groups[k].cells {
             // The box's corners find the tiles its outermost points are in, which the exposure
             // counts; its middle alone would miss those along a sheet's edge.
@@ -277,7 +301,7 @@ fn project(mut f: Frame, view: View, target_depth: f32, pts: Points) -> Crowd {
                 if !(c.z >= NEAR) { continue }
                 let (px, py) = view.to_screen(c)
                 if !(px >= 0.0 && px < width && py >= 0.0 && py < height) { continue }
-                f.tiles[tile_at(quarter(px), quarter(py), columns, rows)] = 1u8
+                tiles[tile_at(quarter(px), quarter(py), columns, rows)] = 1u8
             }
             let c = view.to_camera(cell.at)
             if !(c.z >= NEAR) { continue }
@@ -289,10 +313,7 @@ fn project(mut f: Frame, view: View, target_depth: f32, pts: Points) -> Crowd {
             fades[base.to_u64()] += fade.to_u64() * cell.count.to_u64()
         }
     }
-    let (floor, ceiling) = crowd_limits(pts.look, visible)
-    let share = DISC_BUDGET / std.num.max(disc_taps, 1u64).to_f32()
-    let disc_scale = (std.f32.min(std.f32.sqrt(share), 1.0) * 256.0).to_i32()
-    Crowd { floor, ceiling, disc_scale, fades }
+    visible
 }
 
 // A pixel coordinate in quarter pixels, measured from the centre of pixel 0.

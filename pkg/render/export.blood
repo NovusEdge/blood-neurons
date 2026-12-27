@@ -1,0 +1,105 @@
+namespace nx.render
+
+// The level-of-detail decisions of `render`, for a renderer that rasterises elsewhere (nx.gpu).
+// Calls go in the order `prepare` makes them: `plan_image_blocks`, then `image_crowd` for the
+// exposure, then `image_quads`.
+
+/// Decides for a view of `f`'s size which baked blocks are drawn as images. The hysteresis lives
+/// in `f`, as for `render`.
+pub fn Frame.plan_image_blocks(mut f: Frame, cam: Camera, pts: Points) {
+    let view = View.new(cam, f.w, f.h)
+    f.view = view
+    f.target_depth = cam.distance
+    plan_lod(mut f, view, pts)
+}
+
+/// Whether the class 0 points of baked block `group` are drawn one by one. Its other points
+/// always are.
+pub fn Frame.draws_points(f: Frame, group: u64) -> bool { f.plan[group] == AS_POINTS }
+
+/// Adds what the image blocks count for to `tiles` (16 x 16 pixel squares, row major) and
+/// `fades` (fade sum by depth radius), and returns the number of points they stand for.
+pub fn Frame.image_crowd(f: Frame, pts: Points, mut tiles: [u8], mut fades: [u64; 97]) -> u64 {
+    count_images(f.plan.view_of(), f.view, f.target_depth, f.w, f.h, pts, mut tiles, mut fades)
+}
+
+/// One image to draw: a pixel rectangle over the plane `x = plane_x`, sampled from the texels
+/// of one mip level.
+@derive(Copy)
+pub struct ImageQuad {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    /// Per channel, what one unit of texel colour adds to the glow sum before the depth fade.
+    pub gain: [f32; 4],
+    pub plane_x: f32,
+    pub y0: f32,
+    pub z0: f32,
+    /// World size of one texel along y and along z.
+    pub texel_h: f32,
+    pub texel_w: f32,
+    /// Texels across, without the ring of empty ones around them.
+    pub side: u32,
+    /// Where the level starts in `Points.image_texels`, in texels.
+    pub offset: u32,
+}
+
+/// Every mip level of every image, block after block, four floats a texel.
+pub fn Points.image_texels(p: Points) -> Vec<f32> {
+    let out: Vec<f32> = Vec.new()
+    for g in 0..p.groups.len() {
+        for k in 0..p.groups[g].levels.len() {
+            for v in p.groups[g].levels[k].sums { out.push(v) }
+        }
+    }
+    out
+}
+
+/// The points `[start, end)` of each baked block.
+pub fn Points.image_ranges(p: Points) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = Vec.new()
+    for g in 0..p.groups.len() { out.push((p.groups[g].start, p.groups[g].end)) }
+    out
+}
+
+/// The images to draw, given the radius floor and ceiling, disc scale and dim (all as `render`
+/// settles them) of the points around them.
+pub fn Frame.image_quads(
+    mut f: Frame,
+    pts: Points,
+    floor: i32,
+    ceiling: i32,
+    disc_scale: i32,
+    dim: u16,
+) -> Vec<ImageQuad> {
+    f.dim = dim
+    place_quads(mut f, f.view, pts, Crowd { floor, ceiling, disc_scale, fades: [0u64; 97] })
+    let starts: Vec<u64> = Vec.new()
+    let texels = 0u64
+    for g in 0..pts.groups.len() {
+        starts.push(texels)
+        for k in 0..pts.groups[g].levels.len() { texels += pts.groups[g].levels[k].sums.len() / 4u64 }
+    }
+    let out: Vec<ImageQuad> = Vec.new()
+    for q in f.quads {
+        let offset = starts[q.group]
+        for k in 0..q.level { offset += pts.groups[q.group].levels[k].sums.len() / 4u64 }
+        let (texel_h, texel_w) = texel_size(pts.groups[q.group], q.level)
+        out.push(ImageQuad {
+            left: q.left.to_f32(),
+            top: q.top.to_f32(),
+            right: q.right.to_f32(),
+            bottom: q.bottom.to_f32(),
+            gain: q.gain,
+            plane_x: pts.groups[q.group].plane_x,
+            y0: pts.groups[q.group].y0,
+            z0: pts.groups[q.group].z0,
+            texel_h,
+            texel_w,
+            side: pts.groups[q.group].levels[q.level].side.to_u32(),
+            offset: offset.to_u32(),
+        })
+    }
+    out
+}

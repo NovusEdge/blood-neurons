@@ -5,15 +5,33 @@ pub extern service Gpu {
     fn open(allow_software: u32, mut name: [u8]) -> u64 = "nx_gpu_open"
     fn close(handle: u64) = "nx_gpu_close"
     fn points(handle: u64, instances: [Instance]) -> i32 = "nx_gpu_points"
-    fn render(handle: u64, uniforms: Uniforms, lines: [Segment], w: u32, h: u32, mut rgba: [u8]) -> i32 = "nx_gpu_render"
+    fn texels(handle: u64, sums: [f32]) -> i32 = "nx_gpu_texels"
+    fn frame(handle: u64, uniforms: Uniforms, lines: [Segment], quads: [Quad]) -> i32 = "nx_gpu_frame"
+    fn submit(handle: u64, ranges: [Range], w: u32, h: u32) -> i32 = "nx_gpu_submit"
+    fn read(handle: u64, slot: i32, mut rgba: [u8]) -> i32 = "nx_gpu_read"
 }
 
-// The three layouts points.wgsl reads.
+// The layouts nx_gpu.c and points.wgsl read.
 @repr(C) @derive(Copy)
 struct Instance { x: f32, y: f32, z: f32, r: u8, g: u8, b: u8, size: u8 }
 
 @repr(C) @derive(Copy)
 struct Segment { ax: f32, ay: f32, bx: f32, by: f32, r: u8, g: u8, b: u8, unused: u8 }
+
+@repr(C) @derive(Copy)
+struct Quad {
+    rect: simd<f32, 4>,
+    gain: simd<f32, 4>,
+    plane: simd<f32, 4>,
+    texel_h: f32,
+    texel_w: f32,
+    side: u32,
+    offset: u32,
+}
+
+/// Instances `[first, first + count)`, one draw.
+@repr(C) @derive(Copy)
+struct Range { first: u32, count: u32 }
 
 @repr(C)
 struct Uniforms {
@@ -26,16 +44,41 @@ struct Uniforms {
     look: simd<i32, 4>,
 }
 
+// A submitted frame whose image has not been read.
+struct Shot { slot: i32, w: u32, h: u32, view: View, crowd: Crowd }
+
+/// Where the last `draw` spent its time, in nanoseconds.
+@derive(Copy)
+pub struct Timing {
+    /// The level-of-detail plan, the crowd count and the image quads.
+    pub plan_ns: u64 = 0u64,
+    /// Points and texels when they changed, then uniforms, lines and quads.
+    pub upload_ns: u64 = 0u64,
+    pub submit_ns: u64 = 0u64,
+    /// Waiting for an image from the GPU and copying it out.
+    pub wait_ns: u64 = 0u64,
+}
+
 /// An open GPU context and what has been uploaded to it. `close` it when done.
 pub struct Renderer {
     priv handle: u64,
     /// The adapter's name.
     pub name: str,
-    priv uploaded_rev: Option<(u64, u64)> = .None,
+    // The point revision and image count of the instances, and the scene revision and image
+    // count of the texels.
+    priv uploaded: Option<(u64, u64, u64)> = .None,
+    priv baked: Option<(u64, u64)> = .None,
+    // Instances after the points: again each class 1 and 2 point of a baked block, to draw when
+    // the block is an image. `extra_runs` holds each block's share of them.
+    priv extras: Vec<u64> = [],
+    priv extra_runs: Vec<Range> = [],
     /// How many times the point instances have been sent to the GPU.
     pub uploads: u64 = 0u64,
-    /// The view and crowd of the last `draw`, which `pick` reads.
+    priv pending: Option<Shot> = .None,
+    priv shown: Option<(u32, u32)> = .None,
+    /// The view and crowd of the image last handed out, which `pick` reads.
     priv drawn: Option<(View, Crowd)> = .None,
+    pub times: Timing = Timing {},
 }
 
 /// None when there is no usable adapter. A software adapter is usable only with `allow_software`.
@@ -59,10 +102,14 @@ fn try_open(allow_software: bool) -> (u64, str) needs { Gpu } {
 
 pub fn Renderer.close(r: Renderer) needs { Gpu } { Gpu.close(r.handle) }
 
-/// Draws what `nx.render.render` would draw into `frame.rgba`, with every point drawn one by one:
-/// `Look.lod`, `Look.max_points` and baked images are the CPU renderer's. The points are uploaded
-/// only when `points_rev` differs from the last call's, so it must change whenever `pts` does.
-/// Returns false when the device failed; `frame` then holds no usable image.
+/// Submits what `nx.render.render` would draw and leaves in `frame.rgba` the image of the call
+/// before, so that this one does not wait for the GPU; `frame` must be the same from call to
+/// call. It is this call's own image when there is none of the same size before it. While
+/// `is_behind`, `finish` brings the newest in.
+///
+/// Points and images are uploaded only when `points_rev` or the number of baked blocks differs
+/// from the last call's, so `points_rev` must change whenever `pts` does otherwise. Returns false
+/// when the device failed; `frame` then holds no usable image.
 pub fn Renderer.draw(
     mut r: Renderer,
     mut frame: nx.render.Frame,
@@ -71,29 +118,155 @@ pub fn Renderer.draw(
     lines: [nx.render.Line],
     points_rev: (u64, u64),
 ) -> bool needs { Gpu, std.tasks.Tasks } {
-    if r.uploaded_rev != .Some(points_rev) {
-        if Gpu.points(r.handle, instances(pts).view_of()) != 0i32 { return false }
-        r.uploaded_rev = .Some(points_rev)
-        r.uploads += 1u64
-    }
-    let view = View.new(cam, frame.w, frame.h)
+    let start = std.perf.now_ns()
+    if !r.upload(pts, points_rev) { return false }
+    let uploaded = std.perf.now_ns()
+
+    let w = frame.w
+    let h = frame.h
+    let view = View.new(cam, w, h)
+    frame.plan_image_blocks(cam, pts)
+    let ranges = r.ranges(frame, pts)
+    let crowd = crowd_of(view, frame, pts, ranges.view_of(), r.extras.view_of())
+    let quads = quads_of(mut frame, pts, crowd)
     let segments: Vec<Segment> = Vec.new()
     for line in lines {
         if view.segment(line) is .Some(s) { segments.push(s) }
     }
-    let crowd = crowd_of(view, pts)
-    r.drawn = .Some((view, crowd))
     let uniforms = uniforms_of(view, pts.look, crowd)
-    let w = frame.w
-    let h = frame.h
-    Gpu.render(r.handle, uniforms, segments.view_of(), w, h, mut frame.rgba.view_of_mut()) == 0i32
+    let planned = std.perf.now_ns()
+    if Gpu.frame(r.handle, uniforms, segments.view_of(), quads.view_of()) != 0i32 { return false }
+    let sent = std.perf.now_ns()
+    let slot = Gpu.submit(r.handle, ranges.view_of(), w, h)
+    if slot < 0i32 { return false }
+    let submitted = std.perf.now_ns()
+
+    let shot = Shot { slot, w, h, view, crowd }
+    let ok = r.present(mut frame, move shot)
+    r.times = Timing {
+        plan_ns: planned - uploaded,
+        upload_ns: uploaded - start + (sent - planned),
+        submit_ns: submitted - sent,
+        wait_ns: std.perf.now_ns() - submitted,
+    }
+    ok
 }
 
-/// The point under pixel (x, y) of the last `draw`, as `nx.render.pick` finds it in a CPU frame.
-/// `pts` must be the points of that draw.
+// Puts into `frame` the newest image that needs no wait for `shot`, and `shot`'s own when there
+// is none of this size.
+fn Renderer.present(mut r: Renderer, mut frame: nx.render.Frame, move shot: Shot) -> bool needs { Gpu } {
+    let size = (shot.w, shot.h)
+    if std.mem.take(mut r.pending) is .Some(before) {
+        if (before.w, before.h) == size {
+            r.pending = .Some(shot)
+            return r.show(mut frame, before)
+        }
+        r.drop_image(before)
+    } else if r.shown == .Some(size) {
+        // `frame` still holds the image of the last call, which is the frame before this one.
+        r.pending = .Some(shot)
+        return true
+    }
+    r.show(mut frame, shot)
+}
+
+/// Whether the image in `frame` is older than the last `draw`.
+pub fn Renderer.is_behind(r: Renderer) -> bool { r.pending.is_some() }
+
+/// Waits for the last `draw`'s own image and writes it into `frame`. False when the device
+/// failed.
+pub fn Renderer.finish(mut r: Renderer, mut frame: nx.render.Frame) -> bool needs { Gpu } {
+    let .Some(shot) = std.mem.take(mut r.pending) else { return true }
+    let start = std.perf.now_ns()
+    let ok = if shot.w == frame.w && shot.h == frame.h {
+        r.show(mut frame, shot)
+    } else {
+        r.drop_image(shot)
+        true
+    }
+    r.times = Timing { wait_ns: std.perf.now_ns() - start }
+    ok
+}
+
+/// The point under pixel (x, y) of the image in the frame, as `nx.render.pick` finds it in a CPU
+/// frame. `pts` must be the points of that draw.
 pub fn Renderer.pick(r: Renderer, pts: nx.render.Points, x: f32, y: f32, radius_px: f32) -> Option<u32> {
     let .Some((view, crowd)) = r.drawn else { return .None }
     pick_in(view, crowd, pts, x, y, radius_px)
+}
+
+fn Renderer.show(mut r: Renderer, mut frame: nx.render.Frame, shot: Shot) -> bool needs { Gpu } {
+    r.shown = .Some((shot.w, shot.h))
+    r.drawn = .Some((shot.view, shot.crowd))
+    Gpu.read(r.handle, shot.slot, mut frame.rgba.view_of_mut()) == 0i32
+}
+
+// A failure here shows up at the next submit.
+fn Renderer.drop_image(r: Renderer, shot: Shot) needs { Gpu } {
+    let nothing: Vec<u8> = Vec.new()
+    let _ = Gpu.read(r.handle, shot.slot, mut nothing.view_of_mut())
+}
+
+fn Renderer.upload(mut r: Renderer, pts: nx.render.Points, points_rev: (u64, u64)) -> bool needs { Gpu } {
+    let blocks = pts.groups.len()
+    let key = (points_rev.0, points_rev.1, blocks)
+    if r.uploaded != .Some(key) {
+        let out = instances(pts)
+        r.extras.clear()
+        r.extra_runs.clear()
+        for g in 0..blocks {
+            let first = out.len()
+            for i in pts.groups[g].start..pts.groups[g].end {
+                if pts.size[i] == 0u8 { continue }
+                r.extras.push(i)
+                out.push(out[i])
+            }
+            r.extra_runs.push(Range { first: first.to_u32(), count: (out.len() - first).to_u32() })
+        }
+        if Gpu.points(r.handle, out.view_of()) != 0i32 { return false }
+        r.uploaded = .Some(key)
+        r.uploads += 1u64
+    }
+    // A repaint moves only the second half of the revision, and leaves the images as they were.
+    if r.baked != .Some((points_rev.0, blocks)) {
+        if Gpu.texels(r.handle, pts.image_texels().view_of()) != 0i32 { return false }
+        r.baked = .Some((points_rev.0, blocks))
+    }
+    true
+}
+
+// Every instance but the class 0 points of the blocks drawn as images, or off the image.
+fn Renderer.ranges(r: Renderer, frame: nx.render.Frame, pts: nx.render.Points) -> Vec<Range> {
+    let blocks = pts.image_ranges()
+    let out: Vec<Range> = Vec.new()
+    let from = 0u64
+    for g in 0..blocks.len() {
+        if frame.draws_points(g) { continue }
+        let (start, end) = blocks[g]
+        if start > from { out.push(Range { first: from.to_u32(), count: (start - from).to_u32() }) }
+        from = end
+    }
+    if pts.pos.len() > from { out.push(Range { first: from.to_u32(), count: (pts.pos.len() - from).to_u32() }) }
+    for g in 0..blocks.len() {
+        if !frame.draws_points(g) && r.extra_runs[g].count > 0u32 { out.push(r.extra_runs[g]) }
+    }
+    out
+}
+
+fn quads_of(mut frame: nx.render.Frame, pts: nx.render.Points, crowd: Crowd) -> Vec<Quad> {
+    let out: Vec<Quad> = Vec.new()
+    for q in frame.image_quads(pts, crowd.floor, crowd.ceiling, crowd.disc_scale, crowd.dim.to_u16()) {
+        out.push(Quad {
+            rect: std.simd.f32x4.from_array([q.left, q.top, q.right, q.bottom]),
+            gain: std.simd.f32x4.from_array(q.gain),
+            plane: std.simd.f32x4.from_array([q.plane_x, q.y0, q.z0, 0.0]),
+            texel_h: q.texel_h,
+            texel_w: q.texel_w,
+            side: q.side,
+            offset: q.offset,
+        })
+    }
+    out
 }
 
 fn instances(pts: nx.render.Points) -> Vec<Instance> {

@@ -70,10 +70,8 @@ The first line should print `renderer: gpu (...Iris...)`, and the summary ends `
 
 ## With level of detail
 
-Merged with `lod` (`7ae83ba`, see `LOD.md`).
+Merged with `lod` (`7ae83ba`, see `LOD.md`). The GPU pass honours `Look.lod` and `Look.max_points` since `GPUPERF.md`.
 
-- The GPU draws every point one by one. `Look.lod`, `Look.max_points` and the baked layer images are read by the CPU renderer only, so the "Max points" slider and the "Far layers as images" button do nothing in a GPU window, where far layers look as they do with images off.
-- A rebuild still bakes the images, which the GPU path does not use (`LOD.md` puts a rebuild at 18 to 28 ms).
 - `pkg/gpu/view.blood` and `points.wgsl` repeat the constants and size rules of `pkg/render` (`splat.blood`, `camera.blood`, `pick.blood`). A change there has to be made here. The parity test catches it for the three styles.
 - `blood test` caches verdicts without seeing `points.wgsl`: after a shader-only edit, run `BLOOD_NO_VERDICT_CACHE=1 blood test nx.gpu`.
 

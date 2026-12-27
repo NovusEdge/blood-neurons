@@ -284,6 +284,36 @@ test "search hits are the neurons that list the token, marked in the scene" {
     }
 }
 
+// The window bakes over several frames, with the pointer moving meanwhile. What it ends with must
+// be the picture of a scene baked at once, which takes and goldens are.
+test "baking in steps across a hover ends as baking at once" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, TINY)?
+        let _ = apply(mut s, .Select { id: .Some(9u32) })
+        settle(mut s, TINY)?
+        let stepped = Scene {}
+        start_scene(mut stepped, s, POINT_BUDGET_NATIVE)
+        assert stepped.bake_next()
+        let _ = apply(mut s, .Hover { id: .Some(3u32) })
+        start_scene(mut stepped, s, POINT_BUDGET_NATIVE)
+        while stepped.bake_next() {}
+        let whole = Scene {}
+        build_scene(mut whole, s, POINT_BUDGET_NATIVE)
+        let a = nx.render.Frame.new()
+        let _ = a.resize(64u32, 64u32)
+        let b = nx.render.Frame.new()
+        let _ = b.resize(64u32, 64u32)
+        // Far enough that the layers are drawn as their images.
+        let far = nx.render.Camera { distance: 400.0, ..s.cam }
+        nx.render.render(mut a, far, stepped.pts, [])
+        nx.render.render(mut b, far, whole.pts, [])
+        assert b.image_blocks() > 0u64
+        assert a.image_blocks() == b.image_blocks()
+        assert a.rgba == b.rgba
+        assert stepped.pts.color == whole.pts.color
+    }
+}
+
 // Weight-only maps have brightness 0 everywhere.
 test "a neuron of brightness 0 shows from the farthest distance" {
     let pts = nx.render.Points {}
