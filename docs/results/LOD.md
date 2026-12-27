@@ -23,7 +23,7 @@ A rebuild now also bakes the layer images, so it costs 18-28 ms where it cost ab
 
 Default cap: 100,000. Splat p50 on the flythrough and the orbit at 1280x720, images on:
 
-| Cap | 30k | 50k | 100k | 150k | 300k |
+| Cap | 30k | 60k | 100k | 150k | 300k |
 |---|---|---|---|---|---|
 | Splat p50 ms, flythrough / orbit | 16.3 / 17.5 | 13.0 / 13.0 | 11.8 / 10.7 | 13.3 / 13.8 | 13.5 / 15.1 |
 
