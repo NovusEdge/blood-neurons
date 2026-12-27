@@ -17,15 +17,33 @@ typedef struct {
 } Grown;
 
 typedef struct {
+    bool done;
+    void *result;
+} Request;
+
+// A frame on its way back. Two, so that one can be drawn while the one before it is read.
+typedef struct {
+    Grown buffer;
+    WGPUSubmissionIndex submission;
+    uint32_t width, height;
+    Request mapped;
+    bool pending;
+} Readback;
+
+typedef struct {
     WGPUInstance instance;
     WGPUAdapter adapter;
     WGPUDevice device;
     WGPUQueue queue;
-    WGPURenderPipeline disc, glow, line, tone;
+    WGPURenderPipeline disc, glow, image, line, tone;
     WGPUBuffer uniform;
     WGPUBindGroup uniform_group;
-    Grown points, lines, readback;
-    uint32_t point_count;
+    Grown points, lines, quads, texels;
+    WGPUBindGroupLayout texel_layout;
+    WGPUBindGroup texel_group;
+    Readback readback[2];
+    uint32_t next_readback;
+    uint32_t point_count, line_count, quad_count;
     uint32_t width, height;
     WGPUTexture disc_tex, depth_tex, acc_tex, out_tex;
     WGPUTextureView disc_view, depth_view, acc_view, out_view;
@@ -34,14 +52,9 @@ typedef struct {
     bool failed;
 } Gpu;
 
-enum { UNIFORM_BYTES = 112, POINT_BYTES = 16, LINE_BYTES = 20 };
+enum { UNIFORM_BYTES = 112, POINT_BYTES = 16, LINE_BYTES = 20, QUAD_BYTES = 64, TEXEL_BYTES = 16 };
 
 static WGPUStringView text(const char *s) { return (WGPUStringView){ s, strlen(s) }; }
-
-typedef struct {
-    bool done;
-    void *result;
-} Request;
 
 static void on_adapter(WGPURequestAdapterStatus status, WGPUAdapter adapter, WGPUStringView message,
                        void *request, void *unused) {
@@ -179,6 +192,34 @@ static void build_pipelines(Gpu *g) {
                        WGPUTextureFormat_RGBA16Float, true, &over);
     g->tone = pipeline(g, module, NULL, "full_vs", "tone_fs", NULL,
                        WGPUTextureFormat_RGBA8Unorm, false, NULL);
+
+    // The image pass reads the baked texels from a storage buffer beside the uniforms.
+    WGPUBindGroupLayoutEntry stored = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    stored.binding = 0;
+    stored.visibility = WGPUShaderStage_Fragment;
+    stored.buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+    bld.entries = &stored;
+    g->texel_layout = wgpuDeviceCreateBindGroupLayout(g->device, &bld);
+    WGPUBindGroupLayout both[2] = { group_layout, g->texel_layout };
+    pld.bindGroupLayoutCount = 2;
+    pld.bindGroupLayouts = both;
+    WGPUPipelineLayout image_layout = wgpuDeviceCreatePipelineLayout(g->device, &pld);
+    WGPUVertexAttribute quad_attrs[5] = {
+        { .format = WGPUVertexFormat_Float32x4, .offset = 0, .shaderLocation = 0 },
+        { .format = WGPUVertexFormat_Float32x4, .offset = 16, .shaderLocation = 1 },
+        { .format = WGPUVertexFormat_Float32x4, .offset = 32, .shaderLocation = 2 },
+        { .format = WGPUVertexFormat_Float32x2, .offset = 48, .shaderLocation = 3 },
+        { .format = WGPUVertexFormat_Uint32x2, .offset = 56, .shaderLocation = 4 },
+    };
+    WGPUVertexBufferLayout quad_layout = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
+    quad_layout.stepMode = WGPUVertexStepMode_Instance;
+    quad_layout.arrayStride = QUAD_BYTES;
+    quad_layout.attributeCount = 5;
+    quad_layout.attributes = quad_attrs;
+    g->image = pipeline(g, module, image_layout, "image_vs", "image_fs", &quad_layout,
+                        WGPUTextureFormat_RGBA16Float, true, &uncovered);
+    wgpuPipelineLayoutRelease(image_layout);
+
     wgpuPipelineLayoutRelease(layout);
     wgpuBindGroupLayoutRelease(group_layout);
     wgpuShaderModuleRelease(module);
@@ -245,24 +286,33 @@ static void size_targets(Gpu *g, uint32_t w, uint32_t h) {
     d.entries = entries;
     g->tone_group = wgpuDeviceCreateBindGroup(g->device, &d);
     wgpuBindGroupLayoutRelease(layout);
-    grow(g, &g->readback, (uint64_t)row_bytes(w) * h, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
     g->width = w;
     g->height = h;
 }
 
+static bool finish_read(Gpu *g, Readback *r, uint8_t *rgba, size_t rgba_len);
+
 void nx_gpu_close(uint64_t handle) {
     Gpu *g = (Gpu *)(uintptr_t)handle;
     if (!g) return;
+    // A map still pending would call back into `g`.
+    if (g->device && !g->failed) {
+        for (int i = 0; i < 2; i++) finish_read(g, &g->readback[i], NULL, 0);
+    }
     release_targets(g);
-    Grown *buffers[] = { &g->points, &g->lines, &g->readback };
-    for (int i = 0; i < 3; i++) {
+    Grown *buffers[] = { &g->points, &g->lines, &g->quads, &g->texels, &g->readback[0].buffer,
+                         &g->readback[1].buffer };
+    for (int i = 0; i < 6; i++) {
         if (buffers[i]->buffer) wgpuBufferRelease(buffers[i]->buffer);
     }
+    if (g->texel_group) wgpuBindGroupRelease(g->texel_group);
     if (g->device) {
         wgpuBindGroupRelease(g->uniform_group);
         wgpuBufferRelease(g->uniform);
+        wgpuBindGroupLayoutRelease(g->texel_layout);
         wgpuRenderPipelineRelease(g->disc);
         wgpuRenderPipelineRelease(g->glow);
+        wgpuRenderPipelineRelease(g->image);
         wgpuRenderPipelineRelease(g->line);
         wgpuRenderPipelineRelease(g->tone);
         wgpuQueueRelease(g->queue);
@@ -334,6 +384,50 @@ int32_t nx_gpu_points(uint64_t handle, const void *points, size_t count) {
     return g->failed ? -1 : 0;
 }
 
+// Replaces the baked texels, four floats each. 0 on success.
+int32_t nx_gpu_texels(uint64_t handle, const float *texels, size_t floats) {
+    Gpu *g = (Gpu *)(uintptr_t)handle;
+    if (g->failed) return -1;
+    if (!floats) return 0;
+    uint64_t bytes = floats * sizeof *texels;
+    uint64_t held = g->texels.size;
+    grow(g, &g->texels, bytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+    wgpuQueueWriteBuffer(g->queue, g->texels.buffer, 0, texels, bytes);
+    // A buffer is only replaced by a larger one, so its size says whether the bind group is stale.
+    if (g->texels.size != held) {
+        if (g->texel_group) wgpuBindGroupRelease(g->texel_group);
+        WGPUBindGroupEntry bound = WGPU_BIND_GROUP_ENTRY_INIT;
+        bound.binding = 0;
+        bound.buffer = g->texels.buffer;
+        bound.size = g->texels.size;
+        WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        d.layout = g->texel_layout;
+        d.entryCount = 1;
+        d.entries = &bound;
+        g->texel_group = wgpuDeviceCreateBindGroup(g->device, &d);
+    }
+    return g->failed ? -1 : 0;
+}
+
+static void write_instances(Gpu *g, Grown *b, const void *data, size_t count, size_t stride) {
+    if (!count) return;
+    grow(g, b, count * stride, WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst);
+    wgpuQueueWriteBuffer(g->queue, b->buffer, 0, data, count * stride);
+}
+
+// Sends what changes every frame: the uniforms, the projected lines and the image quads.
+int32_t nx_gpu_frame(uint64_t handle, const void *uniform, const void *lines, size_t line_count,
+                     const void *quads, size_t quad_count) {
+    Gpu *g = (Gpu *)(uintptr_t)handle;
+    if (g->failed) return -1;
+    wgpuQueueWriteBuffer(g->queue, g->uniform, 0, uniform, UNIFORM_BYTES);
+    g->line_count = (uint32_t)line_count;
+    g->quad_count = (uint32_t)quad_count;
+    write_instances(g, &g->lines, lines, line_count, LINE_BYTES);
+    write_instances(g, &g->quads, quads, quad_count, QUAD_BYTES);
+    return g->failed ? -1 : 0;
+}
+
 static WGPURenderPassEncoder begin(WGPUCommandEncoder encoder, WGPUTextureView color,
                                    WGPUTextureView depth, bool clear_depth) {
     WGPURenderPassColorAttachment c = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -366,27 +460,65 @@ static void draw_instances(WGPURenderPassEncoder pass, WGPURenderPipeline pipe, 
     wgpuRenderPassEncoderDraw(pass, 4, count, 0, 0);
 }
 
-// Draws the uploaded points and `line_count` projected lines at w x h into `rgba`. 0 on success.
-int32_t nx_gpu_render(uint64_t handle, const void *uniform, const void *lines, size_t line_count,
-                      uint32_t w, uint32_t h, uint8_t *rgba, size_t rgba_len) {
-    Gpu *g = (Gpu *)(uintptr_t)handle;
-    if (g->failed || rgba_len != (size_t)w * h * 4) return -1;
-    size_targets(g, w, h);
-    wgpuQueueWriteBuffer(g->queue, g->uniform, 0, uniform, UNIFORM_BYTES);
-    if (line_count) {
-        grow(g, &g->lines, line_count * LINE_BYTES, WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst);
-        wgpuQueueWriteBuffer(g->queue, g->lines.buffer, 0, lines, line_count * LINE_BYTES);
+// The point instances in `ranges`, pairs of first instance and count.
+static void draw_ranges(Gpu *g, WGPURenderPassEncoder pass, WGPURenderPipeline pipe,
+                        const uint32_t *ranges, size_t range_count) {
+    if (!g->point_count) return;
+    wgpuRenderPassEncoderSetPipeline(pass, pipe);
+    wgpuRenderPassEncoderSetBindGroup(pass, 0, g->uniform_group, 0, NULL);
+    wgpuRenderPassEncoderSetVertexBuffer(pass, 0, g->points.buffer, 0,
+                                         (uint64_t)g->point_count * POINT_BYTES);
+    for (size_t i = 0; i < range_count; i++) {
+        wgpuRenderPassEncoderDraw(pass, 4, ranges[2 * i + 1], 0, ranges[2 * i]);
     }
-    uint64_t point_bytes = (uint64_t)g->point_count * POINT_BYTES;
+}
+
+// Unmaps `r` once its image is here, copying it into `rgba` first when that has its size.
+static bool finish_read(Gpu *g, Readback *r, uint8_t *rgba, size_t rgba_len) {
+    if (!r->pending) return false;
+    // Waits for this submission only, not for a frame submitted after it.
+    while (!r->mapped.done) wgpuDevicePoll(g->device, true, &r->submission);
+    r->pending = false;
+    if (!r->mapped.result) return false;
+    uint32_t row = row_bytes(r->width);
+    bool wanted = rgba_len == (size_t)r->width * r->height * 4;
+    if (wanted) {
+        const uint8_t *from =
+            wgpuBufferGetConstMappedRange(r->buffer.buffer, 0, (size_t)row * r->height);
+        for (uint32_t y = 0; y < r->height; y++) {
+            memcpy(rgba + (size_t)y * r->width * 4, from + (size_t)y * row, (size_t)r->width * 4);
+        }
+    }
+    wgpuBufferUnmap(r->buffer.buffer);
+    return wanted || !rgba_len;
+}
+
+// Draws the point ranges with the last `nx_gpu_frame` at w x h and starts copying the image back.
+// Returns the slot to give `nx_gpu_read`, or -1.
+int32_t nx_gpu_submit(uint64_t handle, const uint32_t *ranges, size_t range_count, uint32_t w,
+                      uint32_t h) {
+    Gpu *g = (Gpu *)(uintptr_t)handle;
+    if (g->failed) return -1;
+    size_targets(g, w, h);
+    int32_t slot = (int32_t)g->next_readback;
+    Readback *r = &g->readback[slot];
+    finish_read(g, r, NULL, 0);
+    uint32_t row = row_bytes(w);
+    grow(g, &r->buffer, (uint64_t)row * h, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
 
     WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(g->device, NULL);
     WGPURenderPassEncoder pass = begin(encoder, g->disc_view, g->depth_view, true);
-    draw_instances(pass, g->disc, g->uniform_group, &g->points, point_bytes, g->point_count);
+    draw_ranges(g, pass, g->disc, ranges, range_count);
     end(pass);
     pass = begin(encoder, g->acc_view, g->depth_view, false);
-    draw_instances(pass, g->glow, g->uniform_group, &g->points, point_bytes, g->point_count);
-    draw_instances(pass, g->line, g->uniform_group, &g->lines, line_count * LINE_BYTES,
-                   (uint32_t)line_count);
+    draw_ranges(g, pass, g->glow, ranges, range_count);
+    if (g->quad_count && g->texel_group) {
+        wgpuRenderPassEncoderSetBindGroup(pass, 1, g->texel_group, 0, NULL);
+        draw_instances(pass, g->image, g->uniform_group, &g->quads,
+                       (uint64_t)g->quad_count * QUAD_BYTES, g->quad_count);
+    }
+    draw_instances(pass, g->line, g->uniform_group, &g->lines,
+                   (uint64_t)g->line_count * LINE_BYTES, g->line_count);
     end(pass);
     pass = begin(encoder, g->out_view, NULL, false);
     wgpuRenderPassEncoderSetPipeline(pass, g->tone);
@@ -394,29 +526,36 @@ int32_t nx_gpu_render(uint64_t handle, const void *uniform, const void *lines, s
     wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
     end(pass);
 
-    uint32_t row = row_bytes(w);
     WGPUTexelCopyTextureInfo source = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
     source.texture = g->out_tex;
     WGPUTexelCopyBufferInfo destination = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
-    destination.buffer = g->readback.buffer;
+    destination.buffer = r->buffer.buffer;
     destination.layout.bytesPerRow = row;
     destination.layout.rowsPerImage = h;
     WGPUExtent3D extent = { w, h, 1 };
     wgpuCommandEncoderCopyTextureToBuffer(encoder, &source, &destination, &extent);
     WGPUCommandBuffer commands = wgpuCommandEncoderFinish(encoder, NULL);
-    wgpuQueueSubmit(g->queue, 1, &commands);
+    r->submission = wgpuQueueSubmitForIndex(g->queue, 1, &commands);
     wgpuCommandBufferRelease(commands);
     wgpuCommandEncoderRelease(encoder);
     if (g->failed) return -1;
 
-    Request mapped = { 0 };
-    size_t size = (size_t)row * h;
-    wgpuBufferMapAsync(g->readback.buffer, WGPUMapMode_Read, 0, size, (WGPUBufferMapCallbackInfo){
-        .mode = WGPUCallbackMode_AllowProcessEvents, .callback = on_map, .userdata1 = &mapped });
-    while (!mapped.done) wgpuDevicePoll(g->device, true, NULL);
-    if (!mapped.result) return -1;
-    const uint8_t *from = wgpuBufferGetConstMappedRange(g->readback.buffer, 0, size);
-    for (uint32_t y = 0; y < h; y++) memcpy(rgba + (size_t)y * w * 4, from + (size_t)y * row, (size_t)w * 4);
-    wgpuBufferUnmap(g->readback.buffer);
-    return g->failed ? -1 : 0;
+    r->width = w;
+    r->height = h;
+    r->mapped = (Request){ 0 };
+    r->pending = true;
+    wgpuBufferMapAsync(r->buffer.buffer, WGPUMapMode_Read, 0, (size_t)row * h,
+                       (WGPUBufferMapCallbackInfo){ .mode = WGPUCallbackMode_AllowProcessEvents,
+                                                    .callback = on_map, .userdata1 = &r->mapped });
+    g->next_readback ^= 1;
+    return slot;
+}
+
+// Waits for the image in `slot` and copies it into `rgba`, which must be of its size. With an
+// empty `rgba` the image is dropped. 0 on success.
+int32_t nx_gpu_read(uint64_t handle, int32_t slot, uint8_t *rgba, size_t rgba_len) {
+    Gpu *g = (Gpu *)(uintptr_t)handle;
+    if (g->failed || slot < 0 || slot > 1) return -1;
+    bool ok = finish_read(g, &g->readback[slot], rgba, rgba_len);
+    return ok && !g->failed ? 0 : -1;
 }

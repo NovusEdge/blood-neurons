@@ -18,11 +18,22 @@ pub struct Scene {
     built_focus: u64 = 0u64,
     /// The points the hover and selection repainted, with what they were before.
     painted: Vec<(u64, nx.render.Rgb, u8)> = [],
+    /// Images baked so far for the blocks before `next_bake`. `pts` gets them all at once, so no
+    /// frame draws some blocks of one scene as images and the rest as points by accident of timing.
+    baked: Vec<nx.render.Impostor> = [],
+    next_bake: u64 = 0u64,
 }
 
 /// Brings `sc` up to `s`, reusing its buffers. A change of hover, selection or a setting that
 /// leaves colours alone patches it; anything else the scene reads rebuilds it.
 pub fn build_scene(mut sc: Scene, s: State, budget: u64) {
+    start_scene(mut sc, s, budget)
+    while sc.bake_next() {}
+}
+
+/// `build_scene` without the images: a rebuild leaves every block to be drawn as points until
+/// `bake_next` has returned false. Baking is most of a rebuild, too much for one frame.
+pub fn start_scene(mut sc: Scene, s: State, budget: u64) {
     if s.scene_rev == sc.built_rev {
         if s.focus_rev == sc.built_focus { return }
         if repaint(mut sc, s) { return }
@@ -34,15 +45,41 @@ pub fn build_scene(mut sc: Scene, s: State, budget: u64) {
     sc.lines.clear()
     sc.ids.clear()
     sc.block_points.clear()
+    sc.baked.clear()
+    sc.next_bake = 0u64
     sc.pts.look = s.render_look()
     let .Some(m) = s.manifest else { return }
     let scale = std.num.max(m.params.xy_scale, 1u32).to_f32()
     add_neurons(mut sc, s, scale, budget)
     add_cells(mut sc, s, scale)
-    // Before the hover and selection, whose points then stand over their block's image.
-    sc.pts.bake(sc.block_points.view_of())
     let _ = paint_focus(mut sc, s)
     add_links(mut sc, s, scale)
+}
+
+/// Whether `bake_next` has work left.
+pub fn Scene.is_baking(sc: Scene) -> bool { sc.next_bake < sc.block_points.len() }
+
+/// Bakes the next block's image and returns whether any block is left. The last call hands the
+/// images to `pts`.
+pub fn Scene.bake_next(mut sc: Scene) -> bool {
+    if !sc.is_baking() { return false }
+    let (start, end) = sc.block_points[sc.next_bake]
+    // The image is of the colours under the hover and selection, whose points stand over it.
+    let repainted: Vec<(u64, nx.render.Rgb, u8)> = Vec.new()
+    for i in 0..sc.painted.len() {
+        let (at, color, size) = sc.painted[sc.painted.len() - 1u64 - i]
+        repainted.push((at, sc.pts.color[at], sc.pts.size[at]))
+        sc.pts.paint(at, color, size)
+    }
+    if sc.pts.image_of(start, end) is .Some(image) { sc.baked.push(move image) }
+    for i in 0..repainted.len() {
+        let (at, color, size) = repainted[repainted.len() - 1u64 - i]
+        sc.pts.paint(at, color, size)
+    }
+    sc.next_bake += 1u64
+    if sc.is_baking() { return true }
+    sc.pts.set_images(std.mem.take(mut sc.baked))
+    false
 }
 
 // False when a neuron to be painted was left out of the scene by the budget.

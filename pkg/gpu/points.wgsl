@@ -203,6 +203,65 @@ struct Wu {
     return vec4f(vec3f((in.paint * weight) >> vec3u(8u)) / 255.0, 0.0);
 }
 
+// A block drawn as its image: `draw_quad` of pkg/render/lod.blood.
+struct Quad {
+    @location(0) rect: vec4f,    // left, top, right, bottom in pixels
+    @location(1) gain: vec4f,
+    @location(2) plane: vec4f,   // x of the plane, y0, z0
+    @location(3) texel: vec2f,   // world size along y and along z
+    @location(4) level: vec2u,   // texels across, and where they start
+}
+
+struct Image {
+    @builtin(position) at: vec4f,
+    @location(0) @interpolate(flat) gain: vec4f,
+    @location(1) @interpolate(flat) plane: vec3f,
+    @location(2) @interpolate(flat) texel: vec2f,
+    @location(3) @interpolate(flat) level: vec2u,
+}
+
+// Colour sums, with a ring of empty texels round each level.
+@group(1) @binding(0) var<storage, read> texels: array<vec4f>;
+
+@vertex fn image_vs(@builtin(vertex_index) v: u32, quad: Quad) -> Image {
+    var out: Image;
+    out.at = to_clip(mix(quad.rect.xy, quad.rect.zw, corner(v)), 0.0);
+    out.gain = quad.gain;
+    out.plane = quad.plane.xyz;
+    out.texel = quad.texel;
+    out.level = quad.level;
+    return out;
+}
+
+@fragment fn image_fs(in: Image) -> @location(0) vec4f {
+    let across = in.at.x - 0.5 * u.view.x;
+    let down = 0.5 * u.view.y - in.at.y;
+    let ray = u.forward.xyz * u.view.z + u.right.xyz * across + u.up.xyz * down;
+    let t = (in.plane.x - u.eye.x) / ray.x;
+    if !(t > 0.0) { discard; }
+    // 0 is the centre of the ring's first texel and 1 that of the first texel inside it.
+    let tc = (u.eye.z + t * ray.z - in.plane.z) / in.texel.y + 0.5;
+    let tr = (u.eye.y + t * ray.y - in.plane.y) / in.texel.x + 0.5;
+    let reach = f32(in.level.x) + 1.0;
+    if !(tc >= 0.0 && tc < reach && tr >= 0.0 && tr < reach) { discard; }
+    let column = u32(tc);
+    let row = u32(tr);
+    let fx = tc - f32(column);
+    let fy = tr - f32(row);
+    let stride = in.level.x + 2u;
+    let a = in.level.y + row * stride + column;
+    let b = a + stride;
+    let sum = texels[a] * ((1.0 - fx) * (1.0 - fy)) + texels[a + 1u] * (fx * (1.0 - fy))
+        + texels[b] * ((1.0 - fx) * fy) + texels[b + 1u] * (fx * fy);
+    let depth = t * u.view.z;
+    let ratio = u.eye.w / depth;
+    let fade = select(clamp(ratio * ratio, 0.3, 1.0), 1.0, depth <= u.eye.w);
+    let area = u.view.z / (in.texel.x * in.texel.y);
+    let light = t * t * area / abs(ray.x) * fade;
+    let value = min(floor(sum * in.gain * light + 0.5), vec4f(65535.0));
+    return vec4f(value.rgb / 255.0, 0.0);
+}
+
 @group(0) @binding(0) var glow_sum: texture_2d<f32>;
 @group(0) @binding(1) var discs: texture_2d<f32>;
 

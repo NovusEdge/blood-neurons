@@ -79,9 +79,105 @@ test "the GPU image matches the CPU image" {
                     nx.render.render(mut cpu, cam(distance), pts, lines)
                     rev += 1u64
                     assert r.draw(mut gpu, cam(distance), pts, lines, (rev, 0u64))
+                    assert r.finish(mut gpu)
                     assert lit_difference(cpu, gpu) < 2.0f64
                 }
             }
+            r.close()
+        }
+    }
+}
+
+// Flat sheets of `SIDE` x `SIDE` points at x = 0, 1.9, ..., baked, with every 13th point a red
+// class 2 one, which stays a point over its block's image.
+fn sheets(count: u64, look: nx.render.Look) -> nx.render.Points {
+    let p = nx.render.Points { look }
+    let ranges: Vec<(u64, u64)> = []
+    for s in 0..count {
+        let start = p.pos.len()
+        for i in 0..SIDE * SIDE {
+            let y = ((i / SIDE).to_f32() + 0.5) * 4.2 / SIDE.to_f32() - 2.1
+            let z = ((i % SIDE).to_f32() + 0.5) * 4.2 / SIDE.to_f32() - 2.1
+            let at = nx.render.Vec3 { x: s.to_f32() * 1.9, y, z }
+            let bright = ((i * 37u64) % 160u64).to_u8()
+            if i % 13u64 == 0u64 {
+                p.push(at, nx.render.Rgb { r: 250u8, g: 60u8, b: 40u8 }, 2u8)
+            } else {
+                p.push(at, nx.render.Rgb { r: 70u8 + bright, g: 116u8, b: 204u8 }, 0u8)
+            }
+        }
+        ranges.push((start, p.pos.len()))
+    }
+    p.bake(ranges.view_of())
+    p
+}
+
+const SIDE: u64 = 64u64
+
+// Catches the GPU path taking a different set of images than the CPU one, sampling them wrongly,
+// losing the points that stay over an image, or leaving images out of the exposure and crowd.
+test "far layers and layers past the cap are drawn as the CPU draws them" {
+    provide { Gpu, std.tasks.PoolTasks } {
+        if software() is .Some(r) {
+            // Seen face on from -x, and then turned.
+            let looks = [
+                (30.0f32, 0.0f32, 100000u32, 3u64),
+                (70.0f32, 0.3f32, 100000u32, 3u64),
+                (9.0f32, 0.3f32, 6000u32, 2u64),
+            ]
+            let rev = 0u64
+            for (distance, turn, max_points, images) in looks {
+                let pts = sheets(3u64, nx.render.Look { radius: 0.022, max_points })
+                let camera = nx.render.Camera { yaw: -1.5707964 + turn, pitch: 0.0, ..cam(distance) }
+                let cpu = frame(320u32, 200u32)
+                let gpu = frame(320u32, 200u32)
+                nx.render.render(mut cpu, camera, pts, [])
+                rev += 1u64
+                assert r.draw(mut gpu, camera, pts, [], (rev, 0u64))
+                assert r.finish(mut gpu)
+                assert cpu.image_blocks() == images
+                assert gpu.image_blocks() == images
+                assert lit_difference(cpu, gpu) < 2.0f64
+            }
+            r.close()
+        }
+    }
+}
+
+fn seen_from(pts: nx.render.Points, distance: f32) -> nx.render.Frame {
+    let f = frame(96u32, 64u32)
+    nx.render.render(mut f, cam(distance), pts, [])
+    f
+}
+
+// A draw hands out the image before its own, so that it does not wait. Once the camera stops,
+// `finish` has to bring in the current one, and a resize must never hand out the old size.
+test "the frame lags a camera change by one draw, and no more" {
+    provide { Gpu, std.tasks.PoolTasks } {
+        if software() is .Some(r) {
+            let pts = cloud(500u64, 7u64, 5.0)
+            let f = frame(96u32, 64u32)
+            // Nothing drawn before it, so the first is its own.
+            assert r.draw(mut f, cam(8.0), pts, [], (1u64, 0u64))
+            assert !r.is_behind()
+            assert lit_difference(seen_from(pts, 8.0), f) < 2.0f64
+            // Then one behind, through a camera that keeps moving.
+            for (distance, showing) in [(12.0f32, 8.0f32), (20.0, 12.0), (30.0, 20.0)] {
+                assert r.draw(mut f, cam(distance), pts, [], (1u64, 0u64))
+                assert r.is_behind()
+                assert lit_difference(seen_from(pts, showing), f) < 2.0f64
+            }
+            assert r.finish(mut f)
+            assert !r.is_behind()
+            assert lit_difference(seen_from(pts, 30.0), f) < 2.0f64
+
+            assert r.draw(mut f, cam(8.0), pts, [], (1u64, 0u64))
+            assert f.resize(64u32, 64u32)
+            assert r.draw(mut f, cam(20.0), pts, [], (1u64, 0u64))
+            assert !r.is_behind()
+            let cpu = frame(64u32, 64u32)
+            nx.render.render(mut cpu, cam(20.0), pts, [])
+            assert lit_difference(cpu, f) < 2.0f64
             r.close()
         }
     }
@@ -114,7 +210,7 @@ test "pick finds what the CPU renderer's pick finds" (seed: u64) {
         let f = frame(240u32, 160u32)
         nx.render.render(mut f, cam(9.0), pts, [])
         let view = View.new(cam(9.0), 240u32, 160u32)
-        let crowd = crowd_of(view, pts)
+        let crowd = crowd_of(view, f, pts, [Range { first: 0u32, count: pts.pos.len().to_u32() }], [])
         for row in 0..16u32 {
             for column in 0..24u32 {
                 let x = column.to_f32() * 10.0 + 4.5
