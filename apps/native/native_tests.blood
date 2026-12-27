@@ -47,7 +47,7 @@ test "a pointer on an upscaled map is scaled to frame pixels" {
 fn loaded_host() -> Host needs { nx.app.Platform } {
     let h = new_host(Args {
         pack: .None, registry: .None, w: 1280u32, h: 720u32, hud: false,
-        bench: .None, take: .None, out: .None, frame_hashes: .None,
+        bench: .None, take: .None, out: .None, frame_hashes: .None, renderer: .None,
     })
     let _ = nx.app.apply(mut h.s, .OpenPack { url: TINY })
     settle(mut h.s)
@@ -71,5 +71,32 @@ test "picking a hit both selects the neuron and starts the flight to it" {
         on_view(mut h, .PickNeuron { id: 9u32 })
         assert h.s.selected == .Some(9u32)
         assert h.s.cam_goal.is_some()
+    }
+}
+
+test "a take is drawn by the CPU whatever --renderer says" {
+    let take = ["--take", "t.json", "--frame-hashes", "h", "--renderer", "gpu"]
+    assert gpu_wanted(parse_args(take)?) == .None
+    // The bench borrows the take's camera path and is there to time either renderer.
+    let bench = ["--bench", "9", "--take", "t.json", "--renderer", "gpu"]
+    assert gpu_wanted(parse_args(bench)?) == .Some(true)
+}
+
+// The sandbox's only adapter is lavapipe, which the default passes over. On a machine with a GPU
+// there is nothing to check.
+test "with no GPU adapter the window's map is the CPU frame" {
+    provide { std.sys.Host, DiskPlatform, std.tasks.PoolTasks, nx.gpu.Gpu } {
+        let h = loaded_host()
+        let sc = new_screen(open_gpu(parse_args(["--pack", TINY])?))
+        if sc.gpu.is_none() {
+            let _ = sc.frame.resize(320u32, 180u32)
+            nx.app.build_scene(mut sc.scene, h.s, nx.app.POINT_BUDGET_NATIVE)
+            sc.paint(h.s)
+            let cpu = nx.render.Frame.new()
+            let _ = cpu.resize(320u32, 180u32)
+            draw_map_frame(mut sc.scene, mut cpu, h.s)
+            assert sc.frame.rgba == cpu.rgba
+        }
+        sc.close()
     }
 }

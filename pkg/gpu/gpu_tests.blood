@@ -1,0 +1,124 @@
+namespace nx.gpu
+
+// The draw tests need a Vulkan adapter, software or not, and pass without checking where there is
+// none, as on CI. The sandbox has lavapipe.
+
+// The LCG relies on wrapping multiplication; Blood traps on overflow without this.
+@overflow(wrap)
+fn cloud(n: u64, seed: u64, spread: f32) -> nx.render.Points {
+    let p = nx.render.Points {}
+    let s = seed
+    let unit = [0.0f32; 3]
+    for i in 0..n {
+        for k in 0..3u64 {
+            s = (s * 6364136223846793005u64 + 1442695040888963407u64)
+            unit[k] = (s >> 40).to_f32() / 16777216.0 - 0.5
+        }
+        let at = nx.render.Vec3 { x: unit[0u64] * spread, y: unit[1u64] * spread, z: unit[2u64] * spread }
+        let size = if i % 97u64 == 0u64 { 2u8 } else { 0u8 }
+        p.push(at, nx.render.Rgb { r: (i % 256).to_u8(), g: 128u8, b: 230u8 }, size)
+    }
+    p
+}
+
+fn cam(distance: f32) -> nx.render.Camera {
+    nx.render.Camera { target: nx.render.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, distance, yaw: 0.6, pitch: 0.3 }
+}
+
+fn frame(w: u32, h: u32) -> nx.render.Frame {
+    let f = nx.render.Frame.new()
+    let _ = f.resize(w, h)
+    f
+}
+
+// An adapter that is there but cannot be set up is a broken shader or pipeline, not a skip.
+fn software() -> Option<Renderer> needs { Gpu } {
+    let (handle, name) = try_open(true)
+    assert handle != 0u64 || name == ""
+    if handle == 0u64 { return .None }
+    .Some(Renderer { handle, name })
+}
+
+// Mean absolute channel difference over the pixels either image lights, so that black background
+// cannot hide a wrong colour.
+fn lit_difference(a: nx.render.Frame, b: nx.render.Frame) -> f64 {
+    let total = 0u64
+    let channels = 0u64
+    for p in 0..a.rgba.len() / 4 {
+        let lit = 0u32
+        for k in 0..3u64 { lit += a.rgba[p * 4 + k].to_u32() + b.rgba[p * 4 + k].to_u32() }
+        if lit == 0u32 { continue }
+        for k in 0..3u64 {
+            let x = a.rgba[p * 4 + k]
+            let y = b.rgba[p * 4 + k]
+            total += (std.num.max(x, y) - std.num.min(x, y)).to_u64()
+            channels += 1u64
+        }
+    }
+    total.to_f64() / std.num.max(channels, 1u64).to_f64()
+}
+
+// Catches a wrong matrix, size rule, depth order, tonemap or channel order in either renderer. The
+// three looks cross the sphere and glow paths, and the links the line path.
+test "the GPU image matches the CPU image" {
+    provide { Gpu, std.tasks.PoolTasks } {
+        if software() is .Some(r) {
+            let red = nx.render.Rgb { r: 250u8, g: 60u8, b: 40u8 }
+            let lines = [
+                nx.render.Line { a: nx.render.Vec3 { x: -3.0, y: -1.0, z: 0.0 }, b: nx.render.Vec3 { x: 3.0, y: 2.0, z: 1.0 }, color: red },
+                nx.render.Line { a: nx.render.Vec3 { x: 0.0, y: -3.0, z: 0.0 }, b: nx.render.Vec3 { x: 0.5, y: 3.0, z: 0.0 }, color: red },
+            ]
+            let rev = 0u64
+            for style in [nx.render.LookStyle.Sphere, nx.render.LookStyle.Glow, nx.render.LookStyle.Flat] {
+                // Near enough for spheres, far enough for a dimmed cloud.
+                for distance in [7.0f32, 40.0f32] {
+                    let pts = cloud(4000u64, 3u64, 6.0)
+                    pts.look = nx.render.Look { radius: 0.12, style }
+                    let cpu = frame(320u32, 200u32)
+                    let gpu = frame(320u32, 200u32)
+                    nx.render.render(mut cpu, cam(distance), pts, lines)
+                    rev += 1u64
+                    assert r.draw(mut gpu, cam(distance), pts, lines, rev)
+                    assert lit_difference(cpu, gpu) < 2.0f64
+                }
+            }
+            r.close()
+        }
+    }
+}
+
+test "points are uploaded only when their revision moves" {
+    provide { Gpu, std.tasks.PoolTasks } {
+        if software() is .Some(r) {
+            let pts = cloud(64u64, 1u64, 4.0)
+            let f = frame(64u32, 64u32)
+            assert r.draw(mut f, cam(10.0), pts, [], 5u64)
+            assert r.draw(mut f, cam(11.0), pts, [], 5u64)
+            let _ = f.resize(80u32, 64u32)
+            assert r.draw(mut f, cam(11.0), pts, [], 5u64)
+            assert r.uploads == 1u64
+            assert r.draw(mut f, cam(11.0), cloud(500u64, 2u64, 4.0), [], 6u64)
+            assert r.uploads == 2u64
+            r.close()
+        }
+    }
+}
+
+// Hover in the GPU window goes through `pick`, which has no CPU frame to read.
+test "pick finds what the CPU renderer's pick finds" (seed: u64) {
+    provide { std.tasks.PoolTasks } {
+        let pts = cloud(600u64, seed, 6.0)
+        pts.look = nx.render.Look { radius: 0.2 }
+        let f = frame(240u32, 160u32)
+        nx.render.render(mut f, cam(9.0), pts, [])
+        let view = View.new(cam(9.0), 240u32, 160u32)
+        let crowd = crowd_of(view, pts)
+        for row in 0..16u32 {
+            for column in 0..24u32 {
+                let x = column.to_f32() * 10.0 + 4.5
+                let y = row.to_f32() * 10.0 + 4.5
+                assert pick_in(view, crowd, pts, x, y, 8.0) == nx.render.pick(f, pts, x, y, 8.0)
+            }
+        }
+    }
+}

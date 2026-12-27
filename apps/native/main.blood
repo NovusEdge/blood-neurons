@@ -1,6 +1,8 @@
 namespace nx.native
 
 const NS_PER_MS: u64 = 1_000_000u64
+// `nx.app.hover_at`'s reach.
+const PICK_RADIUS_PX: f32 = 8.0
 
 /// What the window runner owns: the app, the UI's own state and the map image it shows.
 struct Host {
@@ -17,6 +19,8 @@ struct Host {
 struct Screen {
     scene: nx.app.Scene,
     frame: nx.render.Frame,
+    /// Draws the map when there is one; the CPU renderer does otherwise.
+    gpu: Option<nx.gpu.Renderer>,
     /// `State.rev` of the image on screen.
     drawn_rev: u64,
     /// The camera of the image on screen.
@@ -87,8 +91,56 @@ fn new_host(a: Args) -> Host {
     }
 }
 
-fn new_screen() -> Screen {
-    Screen { scene: nx.app.Scene {}, frame: nx.render.Frame.new(), drawn_rev: std.u64.MAX, drawn_cam: .None, times: Times {} }
+fn new_screen(move gpu: Option<nx.gpu.Renderer>) -> Screen {
+    Screen {
+        scene: nx.app.Scene {},
+        frame: nx.render.Frame.new(),
+        gpu,
+        drawn_rev: std.u64.MAX,
+        drawn_cam: .None,
+        times: Times {},
+    }
+}
+
+/// Whether the map is drawn on the GPU, and if so whether a software adapter will do, which only
+/// an explicit `--renderer gpu` accepts. A take is always the CPU's, so that its frames compare
+/// bit for bit.
+fn gpu_wanted(a: Args) -> Option<bool> {
+    if a.take.is_some() && a.bench.is_none() { return .None }
+    match a.renderer {
+        .Some(.Cpu) => .None,
+        .Some(.Gpu) => .Some(true),
+        .None => .Some(false),
+    }
+}
+
+fn open_gpu(a: Args) -> Option<nx.gpu.Renderer> needs { nx.gpu.Gpu, std.sys.Stdio } {
+    let .Some(allow_software) = gpu_wanted(a) else { return .None }
+    let opened = nx.gpu.open(allow_software)
+    if opened is .Some(r) {
+        std.sys.Stdio.eprintln("renderer: gpu (${r.name})")
+    } else {
+        std.sys.Stdio.eprintln("renderer: no GPU adapter, using the CPU")
+    }
+    opened
+}
+
+/// Draws the scene into `frame`, whose size the caller set. A failed device is dropped and the CPU
+/// draws from then on.
+fn Screen.paint(mut sc: Screen, s: nx.app.State) needs { nx.gpu.Gpu, std.sys.Stdio, std.tasks.Tasks } {
+    if std.mem.take(mut sc.gpu) is .Some(r) {
+        if r.draw(mut sc.frame, s.cam, sc.scene.pts, sc.scene.lines.view_of(), sc.scene.built_rev) {
+            sc.gpu = .Some(r)
+            return
+        }
+        std.sys.Stdio.eprintln("renderer: the GPU failed, using the CPU")
+        r.close()
+    }
+    splat(mut sc.frame, sc.scene, s)
+}
+
+fn Screen.close(mut sc: Screen) needs { nx.gpu.Gpu } {
+    if std.mem.take(mut sc.gpu) is .Some(r) { r.close() }
 }
 
 /// The map slot of the open window in points, and the pixel size to render it at.
@@ -131,7 +183,7 @@ fn Screen.refresh(
     mut r: ui.app.Runner<ui.app.Main, nx.view.ViewMsg>,
     mut h: Host,
     force: bool,
-) -> bool needs { std.tasks.Tasks, ui.WindowHost } {
+) -> bool needs { nx.gpu.Gpu, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } {
     let .Some(found) = map_slot(r, h) else { return false }
     let (_, width, height) = found
     let _ = nx.app.apply(mut h.s, .Resize { w: width, h: height })
@@ -142,7 +194,7 @@ fn Screen.refresh(
     let start = std.perf.now_ns()
     nx.app.build_scene(mut sc.scene, h.s, nx.app.POINT_BUDGET_NATIVE)
     let built = std.perf.now_ns()
-    splat(mut sc.frame, sc.scene, h.s)
+    sc.paint(h.s)
     let rendered = std.perf.now_ns()
     let image = h.image
     let _ = r.with_window(ui.app.MAIN, |mut win: ui.Window| {
@@ -169,7 +221,14 @@ fn Screen.hover(sc: Screen, r: ui.app.Runner<ui.app.Main, nx.view.ViewMsg>, mut 
     let .Some(found) = map_slot(r, h) else { return }
     let (slot, fw, fh) = found
     let (px, py) = to_frame_px(x, y, slot, fw, fh)
-    nx.app.hover_at(mut h.s, sc.scene, sc.frame, px, py)
+    let .Some(gpu) = sc.gpu else {
+        nx.app.hover_at(mut h.s, sc.scene, sc.frame, px, py)
+        return
+    }
+    // The CPU frame was not rendered, so it has nothing to pick from.
+    let found: Option<u32> = .None
+    if gpu.pick(sc.scene.pts, px, py, PICK_RADIUS_PX) is .Some(i) { found = sc.scene.neuron_at(i) }
+    let _ = nx.app.apply(mut h.s, .Hover { id: found })
 }
 
 fn print_phase(name: str, ns: Vec<u64>) needs { std.sys.Stdio } {
@@ -211,14 +270,14 @@ fn open_registry(mut h: Host, path: str) needs { std.sys.Fs } fails { HostError 
     h.u.registry_url = path.clone()
 }
 
-fn run_interactive(a: Args) -> u8 needs { std.tasks.Tasks, ui.WindowHost, nx.app.Platform, std.sys.Fs, std.sys.Stdio } fails { HostError } {
+fn run_interactive(a: Args) -> u8 needs { nx.gpu.Gpu, std.tasks.Tasks, ui.WindowHost, nx.app.Platform, std.sys.Fs, std.sys.Stdio } fails { HostError } {
     let h = new_host(a)
     if a.registry is .Some(path) { open_registry(mut h, path)? }
     if a.pack is .Some(dir) { let _ = nx.app.apply(mut h.s, .OpenPack { url: dir.clone() }) }
 
     let r = ui.app.Runner.open<ui.app.Main, nx.view.ViewMsg>()
     defer r.close()
-    let screen = new_screen()
+    let screen = new_screen(open_gpu(a))
     let view_ns = 0u64
     r.set_idle_wait_ms(0u64)
     if !next_turn(mut r, mut h, mut view_ns) { fail HostError { why: "could not open a window" } }
@@ -257,6 +316,7 @@ fn run_interactive(a: Args) -> u8 needs { std.tasks.Tasks, ui.WindowHost, nx.app
         if !next_turn(mut r, mut h, mut view_ns) { break }
         if view_ns > 0u64 { screen.times.view.push(view_ns) }
     }
+    screen.close()
     print_times(screen.times)
     0u8
 }
@@ -288,7 +348,7 @@ fn print_bands(t: Times, band: Vec<u32>) needs { std.sys.Stdio } {
 }
 
 /// `--bench`: the take's camera path, repeated to `frames`, with every map chunk loaded first.
-fn run_bench(a: Args, frames: u64) -> u8 needs { std.tasks.Tasks, ui.WindowHost, nx.app.Platform, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { HostError } {
+fn run_bench(a: Args, frames: u64) -> u8 needs { nx.gpu.Gpu, std.tasks.Tasks, ui.WindowHost, nx.app.Platform, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { HostError } {
     let .Some(dir) = a.pack else { fail HostError { why: "--bench needs --pack DIR" } }
     let take = bench_take(a)?
     let h = new_host(a)
@@ -310,7 +370,7 @@ fn run_bench(a: Args, frames: u64) -> u8 needs { std.tasks.Tasks, ui.WindowHost,
     let view_ns = 0u64
     if !next_turn(mut r, mut h, mut view_ns) { fail HostError { why: "could not open a window" } }
 
-    let screen = new_screen()
+    let screen = new_screen(open_gpu(a))
     let at = nx.app.BenchCursor {}
     let bands: Vec<u32> = Vec.new()
     let fewest = std.u64.MAX
@@ -338,15 +398,17 @@ fn run_bench(a: Args, frames: u64) -> u8 needs { std.tasks.Tasks, ui.WindowHost,
         if !open { break }
     }
 
+    let renderer = if screen.gpu.is_some() { "gpu" } else { "cpu" }
+    screen.close()
     let surface = if headless { "headless" } else { "window" }
-    std.sys.Stdio.eprintln("bench: ${screen.times.whole.len()} frames, $surface ${a.w}x${a.h} pt, map ${screen.frame.w}x${screen.frame.h} px")
+    std.sys.Stdio.eprintln("bench: ${screen.times.whole.len()} frames, $surface ${a.w}x${a.h} pt, map ${screen.frame.w}x${screen.frame.h} px, drawn by the $renderer")
     std.sys.Stdio.eprintln("map chunks $ready of ${h.s.map_slots.len()}, points $fewest to $most")
     print_times(screen.times)
     print_bands(screen.times, bands)
     0u8
 }
 
-fn dispatch(a: Args) -> u8 needs { std.tasks.Tasks, ui.WindowHost, nx.app.Platform, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { HostError } {
+fn dispatch(a: Args) -> u8 needs { nx.gpu.Gpu, std.tasks.Tasks, ui.WindowHost, nx.app.Platform, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { HostError } {
     if a.bench is .Some(frames) { return run_bench(a, frames)? }
     if a.take is .Some(take) {
         write_take(take, a.pack, a.out, a.frame_hashes)?
@@ -360,7 +422,7 @@ fn dispatch(a: Args) -> u8 needs { std.tasks.Tasks, ui.WindowHost, nx.app.Platfo
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs, std.tasks.PoolTasks, DiskPlatform } {
+    provide { ui.WindowHost, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs, std.tasks.PoolTasks, nx.gpu.Gpu, DiskPlatform } {
         let a = try { parse_args(std.os.args().view_of())? } catch {
             BadArgs { why } => {
                 std.sys.Stdio.eprintln(why)

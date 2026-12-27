@@ -1,0 +1,289 @@
+namespace nx.gpu
+
+// What pkg/render settles on the CPU before it draws, which the shader takes as uniforms, and the
+// pick that stands in for `nx.render.pick` when no CPU frame was rendered. The rules and constants
+// are those of pkg/render (camera.blood, splat.blood, pick.blood); a change there has to be made
+// here and in points.wgsl, and the parity test is what notices.
+
+const NEAR: f32 = 0.05
+const SPHERE_FROM: i32 = 3i32
+const MAX_RADIUS: i32 = 96i32
+const MAX_GLOW_RADIUS: i32 = 6i32
+const DEFAULT_MIN_PX: i32 = 2i32
+const TAP_BUDGET: f32 = 2000000.0
+const DISC_BUDGET: f32 = 2500000.0
+const TILE: u32 = 16u32
+const TARGET_HITS: f32 = 1.0
+const MIN_DIM: f32 = 0.06
+const MIN_FADE: f32 = 0.3
+// A sphere tap less covered than this, out of 255, is not drawn.
+const COVERED: f32 = 96.0
+const SUBPIXEL_MOST: i32 = 10i32
+// Jobs the crowd count is split into.
+const CROWD_PARTS: u64 = 16u64
+
+@derive(Copy)
+struct View {
+    eye: nx.render.Vec3,
+    right: nx.render.Vec3,
+    up: nx.render.Vec3,
+    forward: nx.render.Vec3,
+    focal: f32,
+    target_depth: f32,
+    w: u32,
+    h: u32,
+}
+
+fn View.new(c: nx.render.Camera, w: u32, h: u32) -> View {
+    let (sin_yaw, cos_yaw) = std.f32.sin_cos(c.yaw)
+    let (sin_pitch, cos_pitch) = std.f32.sin_cos(c.pitch)
+    let forward = nx.render.Vec3 { x: -cos_pitch * sin_yaw, y: -sin_pitch, z: -cos_pitch * cos_yaw }
+    let right = nx.render.Vec3 { x: cos_yaw, y: 0.0, z: -sin_yaw }
+    let up = nx.render.Vec3 {
+        x: right.y * forward.z - right.z * forward.y,
+        y: right.z * forward.x - right.x * forward.z,
+        z: right.x * forward.y - right.y * forward.x,
+    }
+    let half_fov = 0.5 * c.fov_deg * 0.017453292
+    View {
+        eye: nx.render.Vec3 {
+            x: c.target.x - forward.x * c.distance,
+            y: c.target.y - forward.y * c.distance,
+            z: c.target.z - forward.z * c.distance,
+        },
+        right,
+        up,
+        forward,
+        focal: 0.5 * h.to_f32() / (std.f32.sin(half_fov) / std.f32.cos(half_fov)),
+        target_depth: c.distance,
+        w,
+        h,
+    }
+}
+
+fn dot(a: nx.render.Vec3, b: nx.render.Vec3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+fn View.to_camera(v: View, p: nx.render.Vec3) -> nx.render.Vec3 {
+    let d = nx.render.Vec3 { x: p.x - v.eye.x, y: p.y - v.eye.y, z: p.z - v.eye.z }
+    nx.render.Vec3 { x: dot(d, v.right), y: dot(d, v.up), z: dot(d, v.forward) }
+}
+
+fn View.to_screen(v: View, c: nx.render.Vec3) -> (f32, f32) {
+    let scale = v.focal / c.z
+    (0.5 * v.w.to_f32() + c.x * scale, 0.5 * v.h.to_f32() - c.y * scale)
+}
+
+/// A link in pixels, cut at the near plane. None when it is wholly behind it.
+fn View.segment(v: View, line: nx.render.Line) -> Option<Segment> {
+    let a = v.to_camera(line.a)
+    let b = v.to_camera(line.b)
+    if !(a.z >= NEAR) && !(b.z >= NEAR) { return .None }
+    let (ax, ay) = v.to_screen(clip_near(a, b))
+    let (bx, by) = v.to_screen(clip_near(b, a))
+    .Some(Segment { ax, ay, bx, by, r: line.color.r, g: line.color.g, b: line.color.b, unused: 0u8 })
+}
+
+fn clip_near(p: nx.render.Vec3, other: nx.render.Vec3) -> nx.render.Vec3 {
+    if p.z >= NEAR { return p }
+    let t = (NEAR - p.z) / (other.z - p.z)
+    nx.render.Vec3 { x: p.x + (other.x - p.x) * t, y: p.y + (other.y - p.y) * t, z: NEAR }
+}
+
+/// A point on screen: its centre in quarter pixels from the centre of pixel 0, its depth, and its
+/// radius from depth alone.
+@derive(Copy)
+struct Seen { x: i32, y: i32, depth: f32, base: i32 }
+
+// `size` 1 and 2 are drawn that much larger.
+fn class_boost(size: u8) -> i32 { std.num.min(size, 2u8).to_i32() }
+
+fn min_px_of(look: nx.render.Look) -> i32 { std.num.clamp(look.min_px.to_i32(), 1i32, MAX_RADIUS) }
+
+fn on_screen(v: View, x: i32, y: i32, radius: i32) -> bool {
+    let column = x >> 2
+    let row = y >> 2
+    column + radius >= 0 && column - radius < v.w.to_i32() && row + radius >= 0 && row - radius < v.h.to_i32()
+}
+
+fn View.see(v: View, look: nx.render.Look, at: nx.render.Vec3, size: u8) -> Option<Seen> {
+    let c = v.to_camera(at)
+    if !(c.z >= NEAR) { return .None }
+    let (px, py) = v.to_screen(c)
+    let base = std.f32.clamp(look.radius * v.focal / c.z, 1.0, MAX_RADIUS.to_f32()).to_i32()
+    let radius = std.num.max(base, min_px_of(look)) + class_boost(size)
+    // Positive tests, so that NaN is culled. The margin also keeps the integer conversion in range.
+    let margin = radius.to_f32() + 1.0
+    if !(px > -margin && px < v.w.to_f32() + margin && py > -margin && py < v.h.to_f32() + margin) {
+        return .None
+    }
+    let x = std.f32.floor((px - 0.5) * 4.0 + 0.5).to_i32()
+    let y = std.f32.floor((py - 0.5) * 4.0 + 0.5).to_i32()
+    if !on_screen(v, x, y, radius) { return .None }
+    .Some(Seen { x, y, depth: c.z, base })
+}
+
+fn fade_of(target: f32, depth: f32, size: u8) -> u64 {
+    if size != 0u8 || depth <= target { return 256u64 }
+    let ratio = target / depth
+    (std.f32.clamp(ratio * ratio, MIN_FADE, 1.0) * 256.0).to_u64()
+}
+
+@derive(Copy)
+struct Crowd { floor: i32, ceiling: i32, disc_scale: i32, dim: i32 }
+
+// The radius a point of depth radius `base` is drawn at, before the class boost.
+fn settled(look: nx.render.Look, crowd: Crowd, base: i32) -> i32 {
+    let glow = std.num.clamp(base, crowd.floor, crowd.ceiling)
+    if look.style == .Glow { return std.num.min(glow, MAX_GLOW_RADIUS) }
+    let min_px = min_px_of(look)
+    let wanted = std.num.max(base, min_px)
+    if wanted < SPHERE_FROM { return std.num.min(glow, SPHERE_FROM - 1) }
+    let least = if min_px >= SPHERE_FROM { min_px } else { 0i32 }
+    let radius = std.num.max((wanted * crowd.disc_scale) >> 8, least)
+    if radius >= SPHERE_FROM { radius } else { std.num.min(glow, SPHERE_FROM - 1) }
+}
+
+fn is_disc(look: nx.render.Look, radius_before_boost: i32) -> bool {
+    look.style != .Glow && radius_before_boost >= SPHERE_FROM
+}
+
+// What one share of the points adds to the crowd.
+struct Tally {
+    visible: u64 = 0u64,
+    disc_taps: u64 = 0u64,
+    /// Fade summed over the visible class 0 points, by depth radius.
+    fades: [u64; 97] = [0u64; 97],
+    /// Which TILE x TILE squares of the image hold a class 0 point.
+    tiles: Vec<u8> = [],
+}
+
+// Every point, not a sample: the few spheres near the eye carry most of `disc_taps`, and an
+// estimate of it sizes every sphere wrongly and differently on each camera move.
+fn count(mut t: Tally, v: View, pts: nx.render.Points, first: u64, end: u64) {
+    let look = pts.look
+    let min_px = min_px_of(look)
+    let columns = ((v.w + TILE - 1) / TILE).to_i32()
+    let rows = ((v.h + TILE - 1) / TILE).to_i32()
+    t.tiles = Vec.filled((columns * rows).to_u64(), 0u8)
+    for i in first..end {
+        let size = pts.size[i]
+        let .Some(s) = v.see(look, pts.pos[i], size) else { continue }
+        t.visible += 1u64
+        let wanted = std.num.max(s.base, min_px)
+        if look.style != .Glow && wanted >= SPHERE_FROM {
+            t.disc_taps += ((2 * wanted + 1) * (2 * wanted + 1)).to_u64()
+        }
+        if size != 0u8 { continue }
+        t.fades[s.base.to_u64()] += fade_of(v.target_depth, s.depth, size)
+        let column = std.num.clamp(s.x >> 6, 0i32, columns - 1)
+        let row = std.num.clamp(s.y >> 6, 0i32, rows - 1)
+        t.tiles[(row * columns + column).to_u64()] = 1u8
+    }
+}
+
+fn crowd_of(v: View, pts: nx.render.Points) -> Crowd needs { std.tasks.Tasks } {
+    let look = pts.look
+    let min_px = min_px_of(look)
+    let n = pts.pos.len()
+    let share_size = (n + CROWD_PARTS - 1) / CROWD_PARTS
+    let parts: Vec<Tally> = Vec.new()
+    for _ in 0..CROWD_PARTS { parts.push(Tally {}) }
+    std.tasks.par_for_chunks_mut(mut parts, 1u64, |part: u64, mut out: [Tally]| {
+        let first = std.num.min(part * share_size, n)
+        count(mut out[0u64], v, pts, first, std.num.min(first + share_size, n))
+    })
+    let visible = 0u64
+    let disc_taps = 0u64
+    let fades = [0u64; 97]
+    let tiles = Vec.filled(parts[0u64].tiles.len(), 0u8)
+    for p in 0..parts.len() {
+        visible += parts[p].visible
+        disc_taps += parts[p].disc_taps
+        for base in 0..97u64 { fades[base] += parts[p].fades[base] }
+        for t in 0..tiles.len() { tiles[t] = std.num.max(tiles[t], parts[p].tiles[t]) }
+    }
+
+    let side = std.f32.sqrt(TAP_BUDGET / std.num.max(visible, 1u64).to_f32())
+    let cap = std.num.clamp(((side - 1.0) * 0.5).to_i32(), 1i32, MAX_RADIUS)
+    let floor = if min_px > DEFAULT_MIN_PX { min_px } else { std.num.min(min_px, cap) }
+    let share = DISC_BUDGET / std.num.max(disc_taps, 1u64).to_f32()
+    let crowd = Crowd {
+        floor,
+        ceiling: std.num.max(cap, floor),
+        disc_scale: (std.f32.min(std.f32.sqrt(share), 1.0) * 256.0).to_i32(),
+        dim: 256i32,
+    }
+
+    let occupied = 0u64
+    for t in 0..tiles.len() { occupied += tiles[t].to_u64() }
+    if occupied == 0u64 { return crowd }
+    let spread = 0u64
+    for base in 1..=MAX_RADIUS {
+        let radius = settled(look, crowd, base)
+        if is_disc(look, radius) { continue }
+        let sigma = (5 * std.num.min(radius, MAX_GLOW_RADIUS) + 4).to_u64()
+        spread += sigma * sigma * fades[base.to_u64()]
+    }
+    if spread == 0u64 { return crowd }
+    let covered = 6.2831853 * spread.to_f32() / 25600.0
+    let hits = covered / (occupied * (TILE * TILE).to_u64()).to_f32()
+    Crowd { dim: (std.f32.clamp(TARGET_HITS / hits, MIN_DIM, 1.0) * 256.0).to_i32(), ..crowd }
+}
+
+// Whether the sphere of `radius` centred at quarter pixel (x, y) is drawn on pixel (px, py).
+fn covers(x: i32, y: i32, radius: i32, px: i32, py: i32) -> bool {
+    let (left, top, offset_x, offset_y) = if radius > SUBPIXEL_MOST {
+        (((x + 2) >> 2) - radius, ((y + 2) >> 2) - radius, 0.0f32, 0.0f32)
+    } else {
+        ((x >> 2) - radius, (y >> 2) - radius, (x & 3).to_f32() * 0.25, (y & 3).to_f32() * 0.25)
+    }
+    let tap_x = px - left
+    let tap_y = py - top
+    if tap_x < 0 || tap_x > 2 * radius || tap_y < 0 || tap_y > 2 * radius { return false }
+    let dx = (tap_x - radius).to_f32() - offset_x
+    let dy = (tap_y - radius).to_f32() - offset_y
+    let coverage = std.f32.clamp(radius.to_f32() - std.f32.sqrt(dx * dx + dy * dy) + 0.5, 0.0, 1.0)
+    std.f32.round(255.0 * coverage) >= COVERED
+}
+
+// `nx.render.pick` for an image the CPU renderer did not make: the point whose sphere covers
+// (x, y), otherwise the visible point nearest to it within `radius_px`.
+fn pick_in(
+    v: View,
+    crowd: Crowd,
+    pts: nx.render.Points,
+    x: f32,
+    y: f32,
+    radius_px: f32,
+) -> Option<u32> {
+    let w = v.w
+    let h = v.h
+    let inside = x >= 0.0 && x < w.to_f32() && y >= 0.0 && y < h.to_f32()
+    let (px, py) = if inside { (x.to_i32(), y.to_i32()) } else { (0i32, 0i32) }
+    let covering: Option<u32> = .None
+    let covering_depth = std.f32.INFINITY
+    let best: Option<u32> = .None
+    let best_distance = radius_px * radius_px
+    let best_depth = std.f32.INFINITY
+    for i in 0..pts.pos.len() {
+        let size = pts.size[i]
+        let .Some(s) = v.see(pts.look, pts.pos[i], size) else { continue }
+        let base = settled(pts.look, crowd, s.base)
+        let radius = base + class_boost(size)
+        if !on_screen(v, s.x, s.y, radius) { continue }
+        if inside && is_disc(pts.look, base) && s.depth < covering_depth && covers(s.x, s.y, radius, px, py) {
+            covering = .Some(i.to_u32())
+            covering_depth = s.depth
+        }
+        let dx = s.x.to_f32() * 0.25 + 0.5 - x
+        let dy = s.y.to_f32() * 0.25 + 0.5 - y
+        let distance = dx * dx + dy * dy
+        if distance < best_distance || (distance == best_distance && s.depth < best_depth) {
+            best = .Some(i.to_u32())
+            best_distance = distance
+            best_depth = s.depth
+        }
+    }
+    if covering is .Some(i) { return .Some(i) }
+    best
+}
