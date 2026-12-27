@@ -84,6 +84,9 @@ pub struct Frame {
     priv nearest: Vec<u64>,
     /// Whether the last `render` drew any disc, and so filled `nearest`.
     priv has_discs: bool,
+    /// The first `disc_count` entries are the points drawn as discs, valid for the last `render`.
+    priv disc_points: Vec<u32>,
+    priv disc_count: u64,
     priv spheres: Spheres,
 }
 
@@ -108,6 +111,8 @@ pub fn Frame.new() -> Frame {
         tone: tone_table(),
         nearest: Vec.filled(1u64, std.u64.MAX),
         has_discs: false,
+        disc_points: [],
+        disc_count: 0u64,
         spheres: Spheres.new(),
     }
 }
@@ -138,6 +143,7 @@ pub fn Frame.reserve_points(mut f: Frame, n: u64) {
     f.radius = Vec.filled(n, 0u8)
     f.fade = Vec.filled(n, 0u16)
     f.band_points = Vec.filled(n * 2, 0u32)
+    f.disc_points = Vec.filled(n, 0u32)
     f.projected = 0u64
 }
 

@@ -7,6 +7,7 @@ const MAP_SLOT = 1
 const REGISTRY = 'packs/registry.json'
 const query = new URLSearchParams(location.search)
 const debug = query.get('debug') === '1'
+const benchFrames = Number(query.get('bench') ?? 0)
 const enc = new TextEncoder()
 const bridge = new Bridge({ cache: new CacheApiCache('nx-v1') })
 const map = new MapCanvas(document.getElementById('map'))
@@ -16,6 +17,10 @@ let handle = null
 let wakeUi = null
 let wakeQueued = false
 let pendingFrame = null
+let inflight = 0
+// The map's size in device pixels, and whether the bench owns the rendering.
+let mapSize = [0, 0]
+let benching = false
 
 function showError(message) {
   const box = document.getElementById('error')
@@ -54,8 +59,12 @@ function wake() {
 
 function drawMap(surfaces) {
   const slot = surfaces.find(s => s.slotId === MAP_SLOT && s.visible)
-  const [w, h] = map.place(slot ? slot.rect : [0, 0, 0, 0], devicePixelRatio)
-  if (!slot || !app.nx_render(handle, w, h, devicePixelRatio)) return
+  mapSize = map.place(slot ? slot.rect : [0, 0, 0, 0], devicePixelRatio)
+  if (benching || !slot || !app.nx_render(handle, ...mapSize, devicePixelRatio)) return
+  blitFrame()
+}
+
+function blitFrame() {
   const size = app.nx_frame_size(handle) >>> 0
   const fw = size >>> 16, fh = size & 0xffff
   const len = fw * fh * 4
@@ -70,7 +79,11 @@ function pump() {
   pendingFrame = null
   drawMap(surfaces)
   for (const request of takeRequests(app, handle)) {
-    bridge.one(request).then(reply => deliverReplies(app, handle, [reply])).then(wake, err => showError(String(err)))
+    inflight++
+    bridge.one(request)
+      .then(reply => deliverReplies(app, handle, [reply]))
+      .then(wake, err => showError(String(err)))
+      .finally(() => inflight--)
   }
   if (app.nx_busy(handle)) wake()
 }
@@ -84,6 +97,69 @@ function onFrame(frame) {
   // Deferred: allocating here would detach the frame views the host is still reading.
   if (!pendingFrame) queueMicrotask(pump)
   pendingFrame = frame
+}
+
+const nextFrame = () => new Promise(requestAnimationFrame)
+
+// Loading is over once nothing has been in flight for a second.
+async function settled() {
+  for (let quiet = 0; quiet < 60;) {
+    await nextFrame()
+    quiet = inflight === 0 && !app.nx_busy(handle) ? quiet + 1 : 0
+  }
+}
+
+// `?bench=N`: N frames of the flythrough's camera path, each rendered whether or not it changed,
+// as `nx-native --bench` does. `render` times nx_render, `frame` adds the copy to the canvas.
+async function bench(frames) {
+  const take = await (await fetch('flythrough.json', { cache: 'no-cache' })).json()
+  await settled()
+  benching = true
+  const flights = { Home: 'home', FlyToLayer: 'mid', FlyToNeuron: 'near' }
+  const times = []
+  let cursor = 0, band = 'home'
+  for (let i = 0; i < frames; i++) {
+    const n = i % take.frames
+    if (n === 0) [cursor, band] = [0, 'home']
+    while (cursor < take.steps.length && take.steps[cursor].frame <= n) {
+      const { cmd } = take.steps[cursor++]
+      // The pack stays loaded and the window keeps its size.
+      if (cmd.OpenPack || cmd.Resize) continue
+      band = flights[Object.keys(cmd)[0]] ?? band
+      withText(JSON.stringify(cmd), (p, len) => app.nx_command(handle, p, len))
+    }
+    wakeUi()
+    await nextFrame()
+    app.nx_redraw(handle)
+    const start = performance.now()
+    if (!app.nx_render(handle, ...mapSize, devicePixelRatio)) continue
+    const rendered = performance.now()
+    blitFrame()
+    times.push({ band, render: rendered - start, frame: performance.now() - start })
+  }
+  benching = false
+  report(times)
+}
+
+function report(times) {
+  const quantiles = values => {
+    values.sort((a, b) => a - b)
+    const at = q => Number(values[Math.floor(q * (values.length - 1))].toFixed(2))
+    return { p50: at(0.5), p95: at(0.95), frames: values.length }
+  }
+  const result = {}
+  for (const band of ['all', 'home', 'mid', 'near']) {
+    const rows = times.filter(t => band === 'all' || t.band === band)
+    if (rows.length) result[band] = { render: quantiles(rows.map(t => t.render)), frame: quantiles(rows.map(t => t.frame)) }
+  }
+  const lines = Object.entries(result).map(([band, r]) =>
+    `${band.padEnd(5)} render p50 ${r.render.p50} p95 ${r.render.p95} ms   frame p50 ${r.frame.p50} p95 ${r.frame.p95} ms   (${r.frame.frames})`)
+  const text = [`bench: map ${map.c.width}x${map.c.height} px`, ...lines].join('\n')
+  console.log(text)
+  const box = document.body.appendChild(document.createElement('pre'))
+  box.style.cssText = 'position:fixed;left:8px;top:56px;margin:0;padding:8px;background:#000c;color:#fff;z-index:10'
+  box.textContent = text
+  window.__nxBench = result
 }
 
 async function openModels() {
@@ -118,7 +194,9 @@ function onOpen(exports, opened) {
 
 function onStart(wakeHost) {
   wakeUi = wakeHost
-  openModels().catch(err => showError(String(err)))
+  openModels()
+    .then(() => benchFrames > 0 && bench(benchFrames))
+    .catch(err => showError(String(err)))
 }
 
 start({ onOpen, onFrame, onStart }).catch(err => showError(err?.message ?? String(err)))

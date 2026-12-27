@@ -32,7 +32,7 @@ test "argument parsing" {
 }
 
 test "tiny take renders the same frames twice" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let a = take_hashes("replay/tiny_orbit.json", TINY)?
         let b = take_hashes("replay/tiny_orbit.json", TINY)?
         assert a == b

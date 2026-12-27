@@ -128,7 +128,7 @@ fn Screen.refresh(
     mut r: ui.app.Runner<ui.app.Main, nx.view.ViewMsg>,
     mut h: Host,
     force: bool,
-) -> bool needs { ui.WindowHost } {
+) -> bool needs { std.tasks.Tasks, ui.WindowHost } {
     let .Some(found) = map_slot(r, h) else { return false }
     let (_, width, height) = found
     let _ = nx.app.apply(mut h.s, .Resize { w: width, h: height })
@@ -205,7 +205,7 @@ fn open_registry(mut h: Host, path: str) needs { std.sys.Fs } fails { HostError 
     h.u.registry_url = path.clone()
 }
 
-fn run_interactive(a: Args) -> u8 needs { ui.WindowHost, nx.app.Platform, std.sys.Fs, std.sys.Stdio } fails { HostError } {
+fn run_interactive(a: Args) -> u8 needs { std.tasks.Tasks, ui.WindowHost, nx.app.Platform, std.sys.Fs, std.sys.Stdio } fails { HostError } {
     let h = new_host(a)
     if a.registry is .Some(path) { open_registry(mut h, path)? }
     if a.pack is .Some(dir) { let _ = nx.app.apply(mut h.s, .OpenPack { url: dir.clone() }) }
@@ -265,8 +265,33 @@ fn bench_take(a: Args) -> nx.app.Take needs { std.sys.Fs } fails { HostError } {
     fail HostError { why: "no flythrough.json here; pass --take FILE" }
 }
 
+/// Which kind of view the take's last flight led to. Frame cost depends mostly on this.
+fn band_after(band: u64, c: nx.app.Command) -> u64 {
+    match c {
+        .Home => 0u64,
+        .FlyToLayer { .. } => 1u64,
+        .FlyToNeuron { .. } => 2u64,
+        _ => band,
+    }
+}
+
+fn print_bands(t: Times, band: Vec<u64>) needs { std.sys.Stdio } {
+    let names = ["home", "mid ", "near"]
+    for b in 0u64..3u64 {
+        let splat: Vec<u64> = Vec.new()
+        let whole: Vec<u64> = Vec.new()
+        for i in 0u64..band.len() {
+            if band[i] != b { continue }
+            splat.push(t.splat[i])
+            whole.push(t.whole[i])
+        }
+        print_phase("band ${names[b]} splat  ", splat)
+        print_phase("band ${names[b]} frame  ", whole)
+    }
+}
+
 /// `--bench`: the take's camera path, repeated to `frames`, with every map chunk loaded first.
-fn run_bench(a: Args, frames: u64) -> u8 needs { ui.WindowHost, nx.app.Platform, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { HostError } {
+fn run_bench(a: Args, frames: u64) -> u8 needs { std.tasks.Tasks, ui.WindowHost, nx.app.Platform, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { HostError } {
     let .Some(dir) = a.pack else { fail HostError { why: "--bench needs --pack DIR" } }
     let take = bench_take(a)?
     let h = new_host(a)
@@ -290,16 +315,24 @@ fn run_bench(a: Args, frames: u64) -> u8 needs { ui.WindowHost, nx.app.Platform,
 
     let screen = new_screen()
     let cursor = 0u64
+    let band = 0u64
+    let bands: Vec<u64> = Vec.new()
     let fewest = std.u64.MAX
     let most = 0u64
     for i in 0u64..frames {
         let n = (i % std.num.max(take.frames, 1u32).to_u64()).to_u32()
-        if n == 0u32 { cursor = 0u64 }
+        if n == 0u32 {
+            cursor = 0u64
+            band = 0u64
+        }
         while cursor < take.steps.len() && take.steps[cursor].0 <= n {
             match take.steps[cursor].1.clone() {
                 // The pack stays loaded and the window keeps its size.
                 .OpenPack { .. } | .Resize { .. } => {},
-                c => { let _ = nx.app.apply(mut h.s, move c) },
+                c => {
+                    band = band_after(band, c)
+                    let _ = nx.app.apply(mut h.s, move c)
+                },
             }
             cursor += 1u64
         }
@@ -308,6 +341,7 @@ fn run_bench(a: Args, frames: u64) -> u8 needs { ui.WindowHost, nx.app.Platform,
 
         let start = std.perf.now_ns()
         if !screen.refresh(mut r, mut h, true) { break }
+        bands.push(band)
         r.invalidate(ui.app.MAIN)
         view_ns = 0u64
         let before = std.perf.now_ns()
@@ -326,10 +360,11 @@ fn run_bench(a: Args, frames: u64) -> u8 needs { ui.WindowHost, nx.app.Platform,
     std.sys.Stdio.eprintln("bench: ${screen.times.whole.len()} frames, $surface ${a.w}x${a.h} pt, map ${screen.frame.w}x${screen.frame.h} px")
     std.sys.Stdio.eprintln("map chunks $ready of ${h.s.map_slots.len()}, points $fewest to $most")
     print_times(screen.times)
+    print_bands(screen.times, bands)
     0u8
 }
 
-fn dispatch(a: Args) -> u8 needs { ui.WindowHost, nx.app.Platform, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { HostError } {
+fn dispatch(a: Args) -> u8 needs { std.tasks.Tasks, ui.WindowHost, nx.app.Platform, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { HostError } {
     if a.bench is .Some(frames) { return run_bench(a, frames)? }
     if a.take is .Some(take) {
         write_take(take, a.pack, a.out, a.frame_hashes)?
@@ -343,7 +378,7 @@ fn dispatch(a: Args) -> u8 needs { ui.WindowHost, nx.app.Platform, std.sys.Env, 
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs, DiskPlatform } {
+    provide { ui.WindowHost, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs, std.tasks.PoolTasks, DiskPlatform } {
         let a = try { parse_args(std.os.args().view_of())? } catch {
             BadArgs { why } => {
                 std.sys.Stdio.eprintln(why)

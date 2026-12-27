@@ -57,6 +57,21 @@ test "band count does not change the image" (seed: u64, mut t: std.Tape) {
     assert a.rgba == b.rgba
 }
 
+// Discs across every band, glow points and a line, so that each parallel pass has work at its
+// band edges.
+test "the task pool renders the serial image" (seed: u64) {
+    provide { std.tasks.PoolTasks } {
+        let pts = cloud(500u64, seed)
+        pts.look = Look { radius: 0.3 }
+        let line = Line { a: Vec3 { x: -4.0, y: -4.0, z: 0.0 }, b: Vec3 { x: 4.0, y: 4.0, z: 0.0 }, color: Rgb { r: 9u8, g: 250u8, b: 9u8 } }
+        let serial = frame(160u32, 90u32)
+        let pooled = frame(160u32, 90u32)
+        render(mut serial, cam(), pts, [line])
+        render_parallel(mut pooled, cam(), pts, [line])
+        assert serial.has_discs && pooled.rgba == serial.rgba
+    }
+}
+
 test "point order does not change the image" (seed: u64) {
     let pts = cloud(400u64, seed)
     let rev = Points {}
