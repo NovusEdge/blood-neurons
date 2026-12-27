@@ -1,0 +1,29 @@
+when:
+  - event: ["push"]
+    branch: ["main"]
+  - event: ["pull_request"]
+    branch: ["main"]
+
+engine: microvm
+image: almalinux10
+
+clone:
+  depth: 50
+
+# No cache: block. The spindle restores it with zstd before the first step, and almalinux10 has none.
+steps:
+  - name: Every commit of a pull request is signed off
+    command: |
+      set -euo pipefail
+      if [ "$TANGLED_PIPELINE_KIND" = pull_request ]; then
+        git fetch --depth=50 "$TANGLED_REPO_URL" "$TANGLED_PR_TARGET_BRANCH"
+        scripts/ci/signoff.sh FETCH_HEAD..HEAD
+      fi
+  - name: Install system packages
+    command: >-
+      sudo dnf install -y --setopt=install_weak_deps=False tar gzip unzip clang lld llvm glibc-devel
+      wayland-devel libxcb-devel libxkbcommon-devel freetype-devel harfbuzz-devel fontconfig-devel
+  - name: Install Blood, wgpu-native, uv and bun
+    command: sudo sh sandbox/toolchain.sh
+  - name: Check
+    command: PATH="/opt/blood:$PATH" sh scripts/check.sh

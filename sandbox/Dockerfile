@@ -14,33 +14,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && ln -sf /usr/bin/clang-19 /usr/local/bin/clang && ln -sf /usr/bin/wasm-ld-19 /usr/local/bin/wasm-ld \
     && rm -rf /var/lib/apt/lists/*
 
-# Blood 0.0.24, manual archive install from skills/blood/SKILL.md.
-ENV BLOOD_URL=https://github.com/anomalyco/blood/releases/download/v0.0.24/blood-0.0.24-linux-x86_64.tar.gz
-ENV BLOOD_SHA256=e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
-RUN set -eu; cd /tmp; curl -fsSL "$BLOOD_URL" -o a.tgz; echo "$BLOOD_SHA256  a.tgz" | sha256sum -c -; \
-    mkdir -p /opt/blood; tar -xzf a.tgz -C /opt/blood; \
-    test -x /opt/blood/blood && test -s /opt/blood/std-store/sysroot.k2; rm a.tgz
-
-# wgpu-native v29.0.1.1, needed by pkg/ui on Linux.
-ENV WGPU_URL=https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip
-ENV WGPU_SHA256=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
-RUN set -eu; cd /tmp; curl -fsSL "$WGPU_URL" -o w.zip; echo "$WGPU_SHA256  w.zip" | sha256sum -c -; \
-    mkdir -p /opt/wgpu-native; unzip -q w.zip -d /opt/wgpu-native; rm w.zip
-# Blood refuses an external package's include outside its root unless it is a system directory.
-RUN cp -r /opt/wgpu-native/include/webgpu /usr/local/include/ \
-    && cp /opt/wgpu-native/lib/libwgpu_native.so /usr/local/lib/ && ldconfig
-
-# uv 0.14.0
-ENV UV_URL=https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-unknown-linux-gnu.tar.gz
-ENV UV_SHA256=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
-RUN set -eu; cd /tmp; curl -fsSL "$UV_URL" -o uv.tgz; echo "$UV_SHA256  uv.tgz" | sha256sum -c -; \
-    tar -xzf uv.tgz -C /usr/local/bin --strip-components=1; rm uv.tgz
-
-# bun 1.5.0
-ENV BUN_URL=https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip
-ENV BUN_SHA256=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e
-RUN set -eu; cd /tmp; curl -fsSL "$BUN_URL" -o bun.zip; echo "$BUN_SHA256  bun.zip" | sha256sum -c -; \
-    unzip -q bun.zip; install bun-linux-x64/bun /usr/local/bin/bun; rm -rf bun.zip bun-linux-x64
+COPY toolchain.sh /tmp/toolchain.sh
+RUN sh /tmp/toolchain.sh && rm /tmp/toolchain.sh
 
 ENV PATH=/opt/blood:$PATH
 ENV VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
