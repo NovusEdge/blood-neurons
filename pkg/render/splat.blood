@@ -69,8 +69,12 @@ pub fn render_parallel(mut f: Frame, cam: Camera, pts: Points, lines: [Line]) ne
 // the disc passes read.
 fn prepare(mut f: Frame, cam: Camera, pts: Points, bands: u32) -> (View, u64) {
     let view = View.new(cam, f.w, f.h)
+    f.view = view
+    f.target_depth = cam.distance
+    plan_lod(mut f, view, pts)
     let crowd = project(mut f, view, cam.distance, pts)
     f.dim = dim_for(f, pts.look, crowd)
+    place_quads(mut f, view, pts, crowd)
 
     let height = f.h.to_u64()
     let wanted = std.num.max(bands, 1u32).to_u64()
@@ -97,6 +101,10 @@ fn light_band(mut rows: [u16], band: u64, band_rows: u64, width: u64, f: Frame, 
         pts,
         f.kernels.view_of(),
     )
+    // Before the discs clear what is under them, as for the glow points they stand for.
+    for q in f.quads {
+        draw_quad(mut rows, first_row, width, f.view, f.target_depth, pts.groups[q.group], q)
+    }
     if !f.has_discs { return }
     let first = first_row * width
     for at in 0..rows.len() / 4 {
@@ -212,8 +220,15 @@ fn project(mut f: Frame, view: View, target_depth: f32, pts: Points) -> Crowd {
     let visible = 0u64
     let disc_taps = 0u64
     let min_px = std.num.clamp(pts.look.min_px.to_i32(), 1i32, MAX_RADIUS)
+    // The first baked block that ends after point `i`.
+    let g = 0u64
     for i in 0..n {
         f.depth[i] = -1.0
+        while g < pts.groups.len() && pts.groups[g].end <= i { g += 1u64 }
+        // The image, or nothing, stands for the class 0 points of such a block.
+        if g < pts.groups.len() && i >= pts.groups[g].start && f.plan[g] != AS_POINTS && pts.size[i] == 0u8 {
+            continue
+        }
         let c = view.to_camera(pts.pos[i])
         if !(c.z >= NEAR) { continue }
         let (px, py) = view.to_screen(c)
@@ -226,9 +241,8 @@ fn project(mut f: Frame, view: View, target_depth: f32, pts: Points) -> Crowd {
         if !(px > -margin && px < width + margin && py > -margin && py < height + margin) {
             continue
         }
-        // Quarter pixels, measured from the centre of pixel 0.
-        let x = std.f32.floor((px - 0.5) * 4.0 + 0.5).to_i32()
-        let y = std.f32.floor((py - 0.5) * 4.0 + 0.5).to_i32()
+        let x = quarter(px)
+        let y = quarter(py)
         if !on_screen(f, x, y, radius) { continue }
         f.screen_x[i] = x
         f.screen_y[i] = y
@@ -243,16 +257,53 @@ fn project(mut f: Frame, view: View, target_depth: f32, pts: Points) -> Crowd {
         f.fade[i] = fade
         if pts.size[i] != 0u8 { continue }
         fades[base.to_u64()] += fade.to_u64()
-        // Quarter pixels to tiles: x / (4 * TILE).
-        let tile_x = std.num.clamp(x >> 6, 0i32, columns - 1)
-        let tile_y = std.num.clamp(y >> 6, 0i32, rows - 1)
-        f.tiles[(tile_y * columns + tile_x).to_u64()] = 1u8
+        f.tiles[tile_at(x, y, columns, rows)] = 1u8
     }
     f.projected = n
+    // The blocks drawn as images still count as their points would, so that nothing else on
+    // screen changes brightness or size when one switches.
+    for k in 0..pts.groups.len() {
+        if f.plan[k] != AS_IMAGE { continue }
+        for cell in pts.groups[k].cells {
+            // The box's corners find the tiles its outermost points are in, which the exposure
+            // counts; its middle alone would miss those along a sheet's edge.
+            for corner in [
+                cell.low,
+                cell.high,
+                Vec3 { y: cell.low.y, ..cell.high },
+                Vec3 { y: cell.high.y, ..cell.low },
+            ] {
+                let c = view.to_camera(corner)
+                if !(c.z >= NEAR) { continue }
+                let (px, py) = view.to_screen(c)
+                if !(px >= 0.0 && px < width && py >= 0.0 && py < height) { continue }
+                f.tiles[tile_at(quarter(px), quarter(py), columns, rows)] = 1u8
+            }
+            let c = view.to_camera(cell.at)
+            if !(c.z >= NEAR) { continue }
+            let (px, py) = view.to_screen(c)
+            if !(px >= 0.0 && px < width && py >= 0.0 && py < height) { continue }
+            let base = point_radius(pts.look.radius, view.focal, c.z)
+            let fade = if c.z <= target_depth { 256u16 } else { fade_of(target_depth, c.z) }
+            visible += cell.count.to_u64()
+            fades[base.to_u64()] += fade.to_u64() * cell.count.to_u64()
+        }
+    }
     let (floor, ceiling) = crowd_limits(pts.look, visible)
     let share = DISC_BUDGET / std.num.max(disc_taps, 1u64).to_f32()
     let disc_scale = (std.f32.min(std.f32.sqrt(share), 1.0) * 256.0).to_i32()
     Crowd { floor, ceiling, disc_scale, fades }
+}
+
+// A pixel coordinate in quarter pixels, measured from the centre of pixel 0.
+fn quarter(pixel: f32) -> i32 { std.f32.floor((pixel - 0.5) * 4.0 + 0.5).to_i32() }
+
+// The tile of a position in quarter pixels, which may lie just off the image.
+fn tile_at(x: i32, y: i32, columns: i32, rows: i32) -> u64 {
+    // Quarter pixels to tiles: x / (4 * TILE).
+    let tile_x = std.num.clamp(x >> 6, 0i32, columns - 1)
+    let tile_y = std.num.clamp(y >> 6, 0i32, rows - 1)
+    (tile_y * columns + tile_x).to_u64()
 }
 
 // The colour scale at which the pixels the glow points occupy are covered about TARGET_HITS times.

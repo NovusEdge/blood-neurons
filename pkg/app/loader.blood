@@ -286,37 +286,44 @@ fn State.place(mut s: State, key: str, move loaded: Loaded) {
             let layers = 1u32
             if s.manifest is .Some(m) { layers = m.descriptor.layers }
             if s.cam_goal.is_none() && s.cam == home_camera(layers) { s.cam = s.framing() }
+            s.touch_scene()
         }
         .Map { block, layer } => {
             s.maps[block] = .Some(move layer)
             s.map_slots[block] = .Ready
             s.want_focused()
+            s.touch_scene()
         }
         .Detail(block) => {
             s.keep_detail(move block)
             s.want_focused()
+            // The scene reads detail blocks only for the selection's links.
+            s.touch_focus()
         }
+        // Hovering fetches these two. The panels read them and the scene does not.
         .Vocab(block) => {
             let first = block.first
             s.vocab.insert(first, move block)
             s.vocab_slots.insert(first, .Ready)
+            s.rev += 1u64
         }
         .Index(block) => {
             let first = block.first
             s.index.insert(first, move block)
             s.index_slots.insert(first, .Ready)
+            s.rev += 1u64
         }
     }
-    s.touch_scene()
 }
 
 fn State.chunk_failed(mut s: State, key: str, why: str) {
     s.note("chunk $key failed: $why")
-    s.touch_scene()
     if key == "overview" {
         s.phase = Phase.Error { message: "pack overview is damaged: $why" }
+        s.touch_scene()
         return
     }
+    s.rev += 1u64
     for i in 0..s.blocks.len() {
         if s.blocks[i].key == key {
             s.map_slots[i] = .Failed

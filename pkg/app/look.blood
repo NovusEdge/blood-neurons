@@ -12,7 +12,14 @@ pub struct LookSettings {
     /// 0 is flat colour, 1 full light and highlight.
     shading: f32 = 1.0,
     style: nx.render.LookStyle = .Sphere,
+    /// Far layers drawn as images.
+    lod: bool = true,
+    /// Most neurons drawn one by one; the layers past it are images.
+    max_points: u32 = nx.render.MAX_POINTS_DEFAULT,
 }
+
+pub const MAX_POINTS_LEAST: u32 = 10_000u32
+pub const MAX_POINTS_MOST: u32 = 500_000u32
 
 pub const SIZE_LEAST: f32 = 0.1
 pub const SIZE_MOST: f32 = 2.0
@@ -29,6 +36,7 @@ fn LookSettings.clamped(look: LookSettings) -> LookSettings {
         min_px: std.num.clamp(look.min_px, 1u32, MIN_PX_MOST),
         floor: std.f32.clamp(look.floor, FLOOR_LEAST, 1.0),
         shading: std.f32.clamp(look.shading, 0.0, 1.0),
+        max_points: std.num.clamp(look.max_points, MAX_POINTS_LEAST, MAX_POINTS_MOST),
         ..look
     }
 }
@@ -39,8 +47,11 @@ fn State.set_look(mut s: State, look: LookSettings) -> Outcome {
     }
     let next = look.clamped()
     if next != s.look {
+        // The floor is in the points' colours; the rest only tells the renderer how to draw them,
+        // and a rebuild would rebake every block on each step of a slider drag.
+        let recoloured = next.floor != s.look.floor
         s.look = next
-        s.touch_scene()
+        if recoloured { s.touch_scene() } else { s.touch_focus() }
     }
     Outcome.Done
 }
@@ -57,6 +68,8 @@ fn State.render_look(s: State) -> nx.render.Look {
         min_px: s.look.min_px.to_u8(),
         shading: s.look.shading,
         style: s.look.style,
+        lod: s.look.lod,
+        max_points: s.look.max_points,
     }
 }
 

@@ -1,0 +1,458 @@
+namespace nx.render
+
+// A far block of neurons is one flat sheet (constant x), so it can be drawn as a textured quad:
+// its class 0 colours summed into texels, and each pixel given the light the points under it
+// would have added to `acc`. Class 1 and 2 points of such a block are still drawn as points.
+
+/// A block turns into its image when the spacing of its points on screen, at its nearest corner,
+/// is under `LOD_ON` pixels, and back into points at `LOD_OFF` or more.
+pub const LOD_ON: f32 = 1.4
+pub const LOD_OFF: f32 = 1.7
+
+// Nearer the eye than this a corner projects too far out to bound the quad.
+const QUAD_NEAR: f32 = 0.5
+// Sheets seen flatter than this collapse to a line, which no mip level of a square texture fits.
+const LEAST_FACING: f32 = 0.2
+// The least a texel is allowed to measure on screen, so that sampling does not skip texels.
+const LEAST_TEXEL_PX: f32 = 1.0
+// Off-image margin in pixels: the largest kernel or sphere a point of the block can have.
+const CULL_MARGIN: f32 = 100.0
+const CELLS: u64 = 16u64
+const TEXELS_LEAST: u64 = 8u64
+const TEXELS_MOST: u64 = 128u64
+
+// What `plan_lod` decided for a block.
+const AS_POINTS: u8 = 0u8
+const AS_IMAGE: u8 = 1u8
+const OFF_SCREEN: u8 = 2u8
+
+/// Colour sums of one mip level, red, green, blue and an empty fourth lane per texel so that one
+/// texel is one vector, with a ring of empty texels around it so that a sample on the edge needs
+/// no bounds check.
+struct Level { side: u64, sums: Vec<f32> }
+
+/// The prebaked image of the points `start..end` of a `Points`, which lie in one plane of
+/// constant x.
+pub struct Impostor {
+    start: u64,
+    end: u64,
+    /// Class 0 points, the ones the texture holds.
+    count: u64,
+    plane_x: f32,
+    y0: f32,
+    z0: f32,
+    height: f32,
+    width: f32,
+    /// Mean distance between neighbouring points, in world units.
+    spacing: f32,
+    levels: Vec<Level>,
+    /// The mean colour of the class 0 points, red, green and blue.
+    mean: [f32; 3],
+    /// The mean position and number of the points in each occupied cell of a coarse grid, which
+    /// stand in for them where the exposure is worked out.
+    cells: Vec<Cell>,
+}
+
+/// The points of one cell: their mean position, the corners of their box and their number.
+@derive(Copy)
+pub struct Cell { at: Vec3, low: Vec3, high: Vec3, count: u32 }
+
+// One image to rasterise this frame.
+@derive(Copy)
+struct Quad {
+    group: u64,
+    level: u64,
+    /// Per channel, what one unit of point colour adds to `acc` before the depth fade.
+    gain: [f32; 4],
+    left: u64,
+    top: u64,
+    right: u64,
+    bottom: u64,
+}
+
+/// Bakes one image for each range of points that lies flat, replacing any baked before. The ranges
+/// must be in order and must not overlap.
+pub fn Points.bake(mut p: Points, ranges: [(u64, u64)]) {
+    p.groups.clear()
+    for r in ranges {
+        let (start, end) = r
+        if bake_one(p, start, end) is .Some(image) { p.groups.push(image) }
+    }
+}
+
+fn bake_one(p: Points, start: u64, end: u64) -> Option<Impostor> {
+    if end <= start { return .None }
+    let low = p.pos[start]
+    let high = p.pos[start]
+    let count = 0u64
+    for i in start..end {
+        let at = p.pos[i]
+        low = Vec3 { x: std.f32.min(low.x, at.x), y: std.f32.min(low.y, at.y), z: std.f32.min(low.z, at.z) }
+        high = Vec3 { x: std.f32.max(high.x, at.x), y: std.f32.max(high.y, at.y), z: std.f32.max(high.z, at.z) }
+        if p.size[i] == 0u8 { count += 1u64 }
+    }
+    let tall = high.y - low.y
+    let wide = high.z - low.z
+    if count == 0u64 || !(high.x - low.x < 0.001) || !(tall > 0.0) || !(wide > 0.0) { return .None }
+    // `count` points on a grid over the extent stand this far apart: its side has one gap fewer
+    // than it has points.
+    let across = std.f32.max(std.f32.sqrt(count.to_f32()), 2.0)
+    let spacing = std.f32.sqrt(tall * wide) / (across - 1.0)
+    // Half a spacing round the outermost centres, the room their neighbours would have taken.
+    let y0 = low.y - 0.5 * spacing
+    let z0 = low.z - 0.5 * spacing
+    let height = tall + spacing
+    let width = wide + spacing
+    // A texel per point: one more or less and a grid layout leaves a row of them empty.
+    let side = std.num.clamp(std.f32.round(across).to_u64(), TEXELS_LEAST, TEXELS_MOST)
+    let total = [0.0f32, 0.0f32, 0.0f32]
+
+    let base = Level { side, sums: Vec.filled((side + 2u64) * (side + 2u64) * 4u64, 0.0f32) }
+    let at_sum: Vec<Vec3> = Vec.filled(CELLS * CELLS, Vec3 { x: 0.0, y: 0.0, z: 0.0 })
+    let in_cell: Vec<u32> = Vec.filled(CELLS * CELLS, 0u32)
+    let cell_low: Vec<Vec3> = Vec.filled(CELLS * CELLS, high)
+    let cell_high: Vec<Vec3> = Vec.filled(CELLS * CELLS, low)
+    for i in start..end {
+        if p.size[i] != 0u8 { continue }
+        let at = p.pos[i]
+        let u = (at.z - z0) / width
+        let v = (at.y - y0) / height
+        // Shared among the four texels around the point, by how near each centre is.
+        let across_u = std.f32.clamp(u * side.to_f32() - 0.5, 0.0, side.to_f32() - 1.0)
+        let across_v = std.f32.clamp(v * side.to_f32() - 0.5, 0.0, side.to_f32() - 1.0)
+        let column = across_u.to_u64()
+        let row = across_v.to_u64()
+        let fx = across_u - column.to_f32()
+        let fy = across_v - row.to_f32()
+        let color = p.color[i]
+        let channels = [color.r.to_f32(), color.g.to_f32(), color.b.to_f32()]
+        let shares = [
+            (0u64, (1.0 - fx) * (1.0 - fy)),
+            (1u64, fx * (1.0 - fy)),
+            (side + 2u64, (1.0 - fx) * fy),
+            (side + 3u64, fx * fy),
+        ]
+        let first = (row + 1u64) * (side + 2u64) + column + 1u64
+        for share in shares {
+            let texel = (first + share.0) * 4u64
+            for c in 0..3u64 { base.sums[texel + c] = base.sums[texel + c] + channels[c] * share.1 }
+        }
+        for c in 0..3u64 { total[c] = total[c] + channels[c] }
+        let cell = std.num.min((v * CELLS.to_f32()).to_u64(), CELLS - 1u64) * CELLS
+            + std.num.min((u * CELLS.to_f32()).to_u64(), CELLS - 1u64)
+        let sum = at_sum[cell]
+        at_sum[cell] = Vec3 { x: sum.x + at.x, y: sum.y + at.y, z: sum.z + at.z }
+        in_cell[cell] = in_cell[cell] + 1u32
+        let held = cell_low[cell]
+        cell_low[cell] = Vec3 { x: at.x, y: std.f32.min(held.y, at.y), z: std.f32.min(held.z, at.z) }
+        let held = cell_high[cell]
+        cell_high[cell] = Vec3 { x: at.x, y: std.f32.max(held.y, at.y), z: std.f32.max(held.z, at.z) }
+    }
+
+    let cells: Vec<Cell> = Vec.new()
+    for c in 0..CELLS * CELLS {
+        if in_cell[c] == 0u32 { continue }
+        let n = in_cell[c].to_f32()
+        let sum = at_sum[c]
+        let at = Vec3 { x: sum.x / n, y: sum.y / n, z: sum.z / n }
+        cells.push(Cell { at, low: cell_low[c], high: cell_high[c], count: in_cell[c] })
+    }
+
+    let levels: Vec<Level> = Vec.new()
+    levels.push(move base)
+    while levels[levels.len() - 1u64].side > TEXELS_LEAST {
+        let next = halved(levels, levels.len() - 1u64)
+        levels.push(move next)
+    }
+    let n = count.to_f32()
+    let mean = [total[0u64] / n, total[1u64] / n, total[2u64] / n]
+    .Some(Impostor { start, end, count, plane_x: low.x, y0, z0, height, width, spacing, levels, mean, cells })
+}
+
+// Level `k` summed two by two. A texel of the result covers four of its parent's, so sampling it
+// divides by its own area and the light is the same.
+fn halved(levels: Vec<Level>, k: u64) -> Level {
+    let from = levels[k].side
+    let side = (from + 1u64) / 2u64
+    let sums: Vec<f32> = Vec.filled((side + 2u64) * (side + 2u64) * 4u64, 0.0f32)
+    for row in 0..from {
+        for column in 0..from {
+            let source = ((row + 1u64) * (from + 2u64) + column + 1u64) * 4u64
+            let into = ((row / 2u64 + 1u64) * (side + 2u64) + column / 2u64 + 1u64) * 4u64
+            for c in 0..3u64 { sums[into + c] = sums[into + c] + levels[k].sums[source + c] }
+        }
+    }
+    Level { side, sums }
+}
+
+// World size of one texel of level `k`, along y and along z.
+fn texel_size(g: Impostor, k: u64) -> (f32, f32) {
+    let scale = (1u64 << k).to_f32() / g.levels[0u64].side.to_f32()
+    (g.height * scale, g.width * scale)
+}
+
+fn corners(g: Impostor) -> [Vec3; 4] {
+    [
+        Vec3 { x: g.plane_x, y: g.y0, z: g.z0 },
+        Vec3 { x: g.plane_x, y: g.y0 + g.height, z: g.z0 },
+        Vec3 { x: g.plane_x, y: g.y0, z: g.z0 + g.width },
+        Vec3 { x: g.plane_x, y: g.y0 + g.height, z: g.z0 + g.width },
+    ]
+}
+
+/// Whether a block that was an image (`was`) stays or becomes one at this spacing on screen.
+fn wants_image(was: bool, spacing_px: f32) -> bool {
+    if was { spacing_px < LOD_OFF } else { spacing_px < LOD_ON }
+}
+
+// Where a block falls on screen, from its corners.
+@derive(Copy)
+struct Placed {
+    /// Whether any part can be on the image.
+    seen: bool,
+    /// Whether it can be drawn as a quad at all.
+    can_quad: bool,
+    depth: f32,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+fn placed(view: View, g: Impostor, width: f32, height: f32) -> Placed {
+    let nearest = std.f32.INFINITY
+    let farthest = -std.f32.INFINITY
+    let left = std.f32.INFINITY
+    let top = std.f32.INFINITY
+    let right = -std.f32.INFINITY
+    let bottom = -std.f32.INFINITY
+    for corner in corners(g) {
+        let c = view.to_camera(corner)
+        nearest = std.f32.min(nearest, c.z)
+        farthest = std.f32.max(farthest, c.z)
+        if c.z < NEAR { continue }
+        let (px, py) = view.to_screen(c)
+        left = std.f32.min(left, px)
+        right = std.f32.max(right, px)
+        top = std.f32.min(top, py)
+        bottom = std.f32.max(bottom, py)
+    }
+    // A block that crosses the eye's plane has no box on screen, so it is never culled here.
+    let whole = nearest >= QUAD_NEAR
+    let outside = right < -CULL_MARGIN || left > width + CULL_MARGIN
+        || bottom < -CULL_MARGIN || top > height + CULL_MARGIN
+    let center = Vec3 { x: g.plane_x, y: g.y0 + 0.5 * g.height, z: g.z0 + 0.5 * g.width }
+    let ray = center.sub(view.eye)
+    let facing = std.f32.abs(ray.x) / std.f32.sqrt(std.f32.max(ray.dot(ray), 0.000001))
+    Placed {
+        seen: farthest >= NEAR && !(whole && outside),
+        can_quad: whole && facing >= LEAST_FACING,
+        depth: nearest,
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+// Whether points of this block would be shaded spheres, which a sum of colours cannot stand in
+// for.
+fn would_be_spheres(look: Look, focal: f32, depth: f32) -> bool {
+    if look.style == .Glow { return false }
+    look.min_px.to_i32() >= SPHERE_FROM || point_radius(look.radius, focal, depth) >= SPHERE_FROM
+}
+
+/// Decides which blocks are drawn as images this frame: those far enough, then, nearest first,
+/// whatever would put more than `Look.max_points` points on screen.
+fn plan_lod(mut f: Frame, view: View, pts: Points) {
+    let count = pts.groups.len()
+    if f.was_far.len() != count {
+        f.was_far = Vec.filled(count, false)
+        f.plan = Vec.filled(count, AS_POINTS)
+        f.places = Vec.new()
+    }
+    f.places.clear()
+    f.order.clear()
+    let width = f.w.to_f32()
+    let height = f.h.to_f32()
+    for g in 0..count {
+        let place = placed(view, pts.groups[g], width, height)
+        f.places.push(place)
+        if !place.seen {
+            f.plan[g] = OFF_SCREEN
+            f.was_far[g] = false
+            continue
+        }
+        let far = pts.look.lod && place.can_quad
+            && !would_be_spheres(pts.look, view.focal, place.depth)
+            && wants_image(f.was_far[g], pts.groups[g].spacing * view.focal / place.depth)
+        f.was_far[g] = far
+        f.plan[g] = if far { AS_IMAGE } else { AS_POINTS }
+        if !far { f.order.push(g) }
+    }
+    if !pts.look.lod { return }
+    // Out of `f` for the sort, whose comparison reads the rest of it.
+    let order = std.mem.take(mut f.order)
+    order.sort_by { (a: u64, b: u64) -> std.Ordering =>
+        if f.places[a].depth < f.places[b].depth { .Less }
+        else if f.places[a].depth > f.places[b].depth { .Greater }
+        else { a.cmp(b) }
+    }
+    let used = 0u64
+    let cap = pts.look.max_points.to_u64()
+    // Blocks too close for a quad stay points whatever the cap, so they are counted first.
+    for g in order {
+        if !f.places[g].can_quad { used += pts.groups[g].count }
+    }
+    for g in order {
+        if !f.places[g].can_quad { continue }
+        let size = pts.groups[g].count
+        if used + size > cap {
+            f.plan[g] = AS_IMAGE
+        } else {
+            used += size
+        }
+    }
+    f.order = order
+}
+
+// What one glow point of this radius and colour value adds to a channel of `acc`, over all its
+// taps, averaged over the quarter-pixel variants. Taps round as `add_row` rounds them: faint
+// points lose their tails, and an image that did not would come out brighter.
+fn tap_sum(kernels: [u16], radius: i32, value: u16) -> f32 {
+    let side = (2 * radius + 1).to_u64()
+    let lanes = kernel_stride(side) * 4u64
+    let from = kernel_offset(radius) * 4u64
+    let sum = 0u64
+    let at = from
+    while at < from + 16u64 * side * lanes {
+        sum += scale_255(value, kernels[at]).to_u64()
+        at += 4u64
+    }
+    sum.to_f32() / 16.0
+}
+
+// `tap_sum` per unit of the block's mean colour, with the colour scaled by exposure and by the
+// fade at the block's nearest point as `splat_band` scales it. The fade is divided out again,
+// because `draw_quad` applies it per pixel.
+fn gain_of(kernels: [u16], radius: i32, mean: [f32; 3], dim: u16, fade: u16) -> [f32; 4] {
+    let scale = ((dim.to_u32() * fade.to_u32()) >> 8u32).to_u16()
+    let gain = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    for c in 0..3u64 {
+        if !(mean[c] > 0.0) { continue }
+        // `splat_band` truncates the scaled colour, which over a block's many colours loses
+        // half a step on average and lands between two values.
+        let value = std.f32.max(mean[c] * scale.to_f32() / 256.0 - 0.5, 0.0)
+        let below = value.to_u16()
+        let low = tap_sum(kernels, radius, below)
+        let drawn = low + (tap_sum(kernels, radius, below + 1u16) - low) * (value - below.to_f32())
+        gain[c] = drawn / (mean[c] * fade.to_f32() / 256.0)
+    }
+    gain
+}
+
+// The quads for the blocks `plan_lod` made images, once the radii and the exposure are known.
+fn place_quads(mut f: Frame, view: View, pts: Points, crowd: Crowd) {
+    f.quads.clear()
+    for group in 0..pts.groups.len() {
+        if f.plan[group] != AS_IMAGE { continue }
+        let place = f.places[group]
+        let base = point_radius(pts.look.radius, view.focal, place.depth)
+        // Past the cap a block may be near enough for spheres; it still adds only glow.
+        let radius = std.num.min(settled(pts.look, crowd, base), SPHERE_FROM - 1)
+        let radius = if pts.look.style == .Glow { std.num.min(settled(pts.look, crowd, base), MAX_GLOW_RADIUS) } else { radius }
+        let texel_px = std.f32.max(pts.groups[group].spacing, 0.000001) * view.focal / place.depth
+        let level = 0u64
+        let measured = texel_px
+        while measured < LEAST_TEXEL_PX && level + 1u64 < pts.groups[group].levels.len() {
+            level += 1u64
+            measured *= 2.0
+        }
+        let left = std.f32.clamp(std.f32.floor(place.left) - 1.0, 0.0, f.w.to_f32()).to_u64()
+        let right = std.f32.clamp(std.f32.floor(place.right) + 2.0, 0.0, f.w.to_f32()).to_u64()
+        let top = std.f32.clamp(std.f32.floor(place.top) - 1.0, 0.0, f.h.to_f32()).to_u64()
+        let bottom = std.f32.clamp(std.f32.floor(place.bottom) + 2.0, 0.0, f.h.to_f32()).to_u64()
+        if left >= right || top >= bottom { continue }
+        let fade = if place.depth <= f.target_depth { 256u16 } else { fade_of(f.target_depth, place.depth) }
+        let gain = gain_of(f.kernels.view_of(), radius, pts.groups[group].mean, f.dim, fade)
+        f.quads.push(Quad { group, level, gain, left, top, right, bottom })
+    }
+}
+
+// Adds the rows of one quad that fall in `rows`, which start at image row `first_row`.
+fn draw_quad(mut rows: [u16], first_row: u64, width: u64, view: View, target: f32, g: Impostor, q: Quad) {
+    let from = std.num.max(q.top, first_row)
+    let to = std.num.min(q.bottom, first_row + rows.len() / (width * 4u64))
+    let (texel_h, texel_w) = texel_size(g, q.level)
+    let side = g.levels[q.level].side
+    let stride = side + 2u64
+    // Just short of the far ring texel's centre, past which there is no neighbour to blend with.
+    let reach = side.to_f32() + 1.0
+    let k = g.plane_x - view.eye.x
+    // Pixel footprint on the plane, in texels, is t^2 focal / |d.x|.
+    let area = view.focal / (texel_h * texel_w)
+    let sums = g.levels[q.level].sums.view_of()
+    let half = std.simd.f32x4.splat(0.5)
+    let most = std.simd.f32x4.splat(65535.0)
+    let gain = std.simd.f32x4.from_array(q.gain)
+    for y in from..to {
+        let down = view.center_y - (y.to_f32() + 0.5)
+        for x in q.left..q.right {
+            let across = x.to_f32() + 0.5 - view.center_x
+            let dx = view.forward.x * view.focal + view.right.x * across + view.up.x * down
+            let t = k / dx
+            if !(t > 0.0) { continue }
+            let dy = view.forward.y * view.focal + view.right.y * across + view.up.y * down
+            let dz = view.forward.z * view.focal + view.right.z * across + view.up.z * down
+            // Texel coordinates with 0 the centre of the ring's first texel and 1 that of the
+            // first texel inside it.
+            let u = (view.eye.z + t * dz - g.z0) / texel_w + 0.5
+            let v = (view.eye.y + t * dy - g.y0) / texel_h + 0.5
+            if !(u >= 0.0 && u < reach && v >= 0.0 && v < reach) { continue }
+            let column = u.to_u64()
+            let row = v.to_u64()
+            let fx = u - column.to_f32()
+            let fy = v - row.to_f32()
+            let a = (row * stride + column) * 4u64
+            let b = a + stride * 4u64
+            let w00 = (1.0 - fx) * (1.0 - fy)
+            let w10 = fx * (1.0 - fy)
+            let w01 = (1.0 - fx) * fy
+            let w11 = fx * fy
+            let depth = t * view.focal
+            let ratio = target / depth
+            let fade = if depth <= target { 1.0 } else { std.f32.clamp(ratio * ratio, MIN_FADE, 1.0) }
+            let light = t * t * area / std.f32.abs(dx) * fade
+            let at = ((y - first_row) * width + x) * 4u64
+            let near = std.simd.f32x4.fma(
+                std.simd.f32x4.load_slice(sums, a),
+                std.simd.f32x4.splat(w00),
+                std.simd.f32x4.mul(std.simd.f32x4.load_slice(sums, a + 4u64), std.simd.f32x4.splat(w10)),
+            )
+            let far = std.simd.f32x4.fma(
+                std.simd.f32x4.load_slice(sums, b),
+                std.simd.f32x4.splat(w01),
+                std.simd.f32x4.mul(std.simd.f32x4.load_slice(sums, b + 4u64), std.simd.f32x4.splat(w11)),
+            )
+            let sum = std.simd.f32x4.mul(std.simd.f32x4.add(near, far), gain)
+            let lit = std.simd.f32x4.fma(sum, std.simd.f32x4.splat(light), half)
+            let value = std.simd.f32x4.to_u32(std.simd.f32x4.min(lit, most))
+            for c in 0..3u64 { rows[at + c] = rows[at + c].saturating_add(std.simd.u32x4.lane(value, c).to_u16()) }
+        }
+    }
+}
+
+/// How many blocks of the last render were drawn as images.
+pub fn Frame.image_blocks(f: Frame) -> u64 { f.quads.len() }
+
+// The pixel position the point at `at` would have had, rounded to quarter pixels as `project`
+// rounds it.
+fn screen_at(view: View, at: Vec3) -> Option<(f32, f32, f32)> {
+    let c = view.to_camera(at)
+    if !(c.z >= NEAR) { return .None }
+    let (px, py) = view.to_screen(c)
+    if !(std.f32.abs(px) < 1000000.0 && std.f32.abs(py) < 1000000.0) { return .None }
+    let x = std.f32.floor((px - 0.5) * 4.0 + 0.5) * 0.25 + 0.5
+    let y = std.f32.floor((py - 0.5) * 4.0 + 0.5) * 0.25 + 0.5
+    .Some((x, y, c.z))
+}

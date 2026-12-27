@@ -1,6 +1,6 @@
 namespace nx.native
 
-pub const USAGE: str = "usage: nx-native [--pack DIR | --registry FILE] [--size WxH] [--hud] [--bench FRAMES] [--take FILE --out DIR [--frame-hashes FILE]]"
+pub const USAGE: str = "usage: nx-native [--pack DIR | --registry FILE] [--size WxH] [--hud] [--renderer gpu|cpu] [--bench FRAMES] [--take FILE --out DIR [--frame-hashes FILE]]"
 
 pub struct Args {
     pub pack: Option<str>,
@@ -13,6 +13,14 @@ pub struct Args {
     pub take: Option<str>,
     pub out: Option<str>,
     pub frame_hashes: Option<str>,
+    /// `--renderer`; None picks the GPU when there is one.
+    pub renderer: Option<Backend>,
+}
+
+@derive(Copy, Eq)
+pub enum Backend {
+    Cpu,
+    Gpu,
 }
 
 @derive(Show)
@@ -29,6 +37,7 @@ pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
         take: .None,
         out: .None,
         frame_hashes: .None,
+        renderer: .None,
     }
     let i = 0u64
     while i < args.len() {
@@ -52,6 +61,7 @@ pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
                 a.h = h
             }
             "--bench" => a.bench = .Some(positive(flag, value)?),
+            "--renderer" => a.renderer = .Some(parse_backend(value)?),
             _ => fail BadArgs { why: "unknown option $flag" },
         }
         i += 2u64
@@ -61,6 +71,12 @@ pub fn parse_args(args: [str]) -> Args fails { BadArgs } {
         fail BadArgs { why: "--take needs --out DIR or --frame-hashes FILE" }
     }
     a
+}
+
+fn parse_backend(value: str) -> Backend fails { BadArgs } {
+    if value == "gpu" { return .Gpu }
+    if value == "cpu" { return .Cpu }
+    fail BadArgs { why: "--renderer is gpu or cpu, got $value" }
 }
 
 fn positive(flag: str, value: str) -> u64 fails { BadArgs } {

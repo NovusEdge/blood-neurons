@@ -20,7 +20,12 @@ pub struct Look {
     /// 0 is flat colour, 1 full diffuse light and highlight.
     shading: f32 = 1.0,
     style: LookStyle = .Sphere,
+    /// Draw far blocks as images, and no more than `max_points` points of baked blocks.
+    lod: bool = true,
+    max_points: u32 = MAX_POINTS_DEFAULT,
 }
+
+pub const MAX_POINTS_DEFAULT: u32 = 100_000u32
 
 /// Parallel arrays, one entry per point. The radius on screen follows the point's depth; `size`
 /// 1 or 2 adds that many pixels to it (larger values count as 2). Class 0 points also fade
@@ -30,12 +35,21 @@ pub struct Points {
     color: Vec<Rgb> = [],
     size: Vec<u8> = [],
     look: Look = Look {},
+    /// Filled by `bake`; empty draws every point.
+    groups: Vec<Impostor> = [],
 }
 
 pub fn Points.clear(mut p: Points) {
     p.pos.clear()
     p.color.clear()
     p.size.clear()
+    p.groups.clear()
+}
+
+/// Changes how point `i` is drawn without moving it, so baked blocks stay as they are.
+pub fn Points.paint(mut p: Points, i: u64, color: Rgb, size: u8) {
+    p.color[i] = color
+    p.size[i] = size
 }
 
 pub fn Points.push(mut p: Points, pos: Vec3, color: Rgb, size: u8) {
@@ -88,6 +102,14 @@ pub struct Frame {
     priv disc_points: Vec<u32>,
     priv disc_count: u64,
     priv spheres: Spheres,
+    // The level of detail of the last `render`. `was_far` outlives it, for the hysteresis.
+    priv was_far: Vec<bool>,
+    priv plan: Vec<u8>,
+    priv places: Vec<Placed>,
+    priv order: Vec<u64>,
+    priv quads: Vec<Quad>,
+    priv view: View,
+    priv target_depth: f32,
 }
 
 pub fn Frame.new() -> Frame {
@@ -114,6 +136,13 @@ pub fn Frame.new() -> Frame {
         disc_points: [],
         disc_count: 0u64,
         spheres: Spheres.new(),
+        was_far: [],
+        plan: [],
+        places: [],
+        order: [],
+        quads: [],
+        view: View.new(Camera { target: Vec3 { x: 0.0, y: 0.0, z: 0.0 }, distance: 1.0, yaw: 0.0, pitch: 0.0 }, 1u32, 1u32),
+        target_depth: 1.0,
     }
 }
 

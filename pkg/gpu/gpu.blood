@@ -1,0 +1,125 @@
+namespace nx.gpu
+
+/// `nx_gpu.c`. A handle is the C context; 0 is none.
+pub extern service Gpu {
+    fn open(allow_software: u32, mut name: [u8]) -> u64 = "nx_gpu_open"
+    fn close(handle: u64) = "nx_gpu_close"
+    fn points(handle: u64, instances: [Instance]) -> i32 = "nx_gpu_points"
+    fn render(handle: u64, uniforms: Uniforms, lines: [Segment], w: u32, h: u32, mut rgba: [u8]) -> i32 = "nx_gpu_render"
+}
+
+// The three layouts points.wgsl reads.
+@repr(C) @derive(Copy)
+struct Instance { x: f32, y: f32, z: f32, r: u8, g: u8, b: u8, size: u8 }
+
+@repr(C) @derive(Copy)
+struct Segment { ax: f32, ay: f32, bx: f32, by: f32, r: u8, g: u8, b: u8, unused: u8 }
+
+@repr(C)
+struct Uniforms {
+    eye: simd<f32, 4>,
+    right: simd<f32, 4>,
+    up: simd<f32, 4>,
+    forward: simd<f32, 4>,
+    view: simd<f32, 4>,
+    limits: simd<i32, 4>,
+    look: simd<i32, 4>,
+}
+
+/// An open GPU context and what has been uploaded to it. `close` it when done.
+pub struct Renderer {
+    priv handle: u64,
+    /// The adapter's name.
+    pub name: str,
+    priv uploaded_rev: Option<(u64, u64)> = .None,
+    /// How many times the point instances have been sent to the GPU.
+    pub uploads: u64 = 0u64,
+    /// The view and crowd of the last `draw`, which `pick` reads.
+    priv drawn: Option<(View, Crowd)> = .None,
+}
+
+/// None when there is no usable adapter. A software adapter is usable only with `allow_software`.
+pub fn open(allow_software: bool) -> Option<Renderer> needs { Gpu } {
+    let (handle, name) = try_open(allow_software)
+    if handle == 0u64 { return .None }
+    .Some(Renderer { handle, name })
+}
+
+// The handle, and the name of the adapter that was found, usable or not.
+fn try_open(allow_software: bool) -> (u64, str) needs { Gpu } {
+    let name: Vec<u8> = Vec.filled(128u64, 0u8)
+    let handle = Gpu.open(if allow_software { 1u32 } else { 0u32 }, mut name.view_of_mut())
+    let len = 0u64
+    while len < name.len() && name[len] != 0u8 { len += 1u64 }
+    let text = try { std.text.from_utf8_slice(name.view_of()[0u64..len])? } catch {
+        std.Malformed { .. } => "unnamed adapter",
+    }
+    (handle, text)
+}
+
+pub fn Renderer.close(r: Renderer) needs { Gpu } { Gpu.close(r.handle) }
+
+/// Draws what `nx.render.render` would draw into `frame.rgba`, with every point drawn one by one:
+/// `Look.lod`, `Look.max_points` and baked images are the CPU renderer's. The points are uploaded
+/// only when `points_rev` differs from the last call's, so it must change whenever `pts` does.
+/// Returns false when the device failed; `frame` then holds no usable image.
+pub fn Renderer.draw(
+    mut r: Renderer,
+    mut frame: nx.render.Frame,
+    cam: nx.render.Camera,
+    pts: nx.render.Points,
+    lines: [nx.render.Line],
+    points_rev: (u64, u64),
+) -> bool needs { Gpu, std.tasks.Tasks } {
+    if r.uploaded_rev != .Some(points_rev) {
+        if Gpu.points(r.handle, instances(pts).view_of()) != 0i32 { return false }
+        r.uploaded_rev = .Some(points_rev)
+        r.uploads += 1u64
+    }
+    let view = View.new(cam, frame.w, frame.h)
+    let segments: Vec<Segment> = Vec.new()
+    for line in lines {
+        if view.segment(line) is .Some(s) { segments.push(s) }
+    }
+    let crowd = crowd_of(view, pts)
+    r.drawn = .Some((view, crowd))
+    let uniforms = uniforms_of(view, pts.look, crowd)
+    let w = frame.w
+    let h = frame.h
+    Gpu.render(r.handle, uniforms, segments.view_of(), w, h, mut frame.rgba.view_of_mut()) == 0i32
+}
+
+/// The point under pixel (x, y) of the last `draw`, as `nx.render.pick` finds it in a CPU frame.
+/// `pts` must be the points of that draw.
+pub fn Renderer.pick(r: Renderer, pts: nx.render.Points, x: f32, y: f32, radius_px: f32) -> Option<u32> {
+    let .Some((view, crowd)) = r.drawn else { return .None }
+    pick_in(view, crowd, pts, x, y, radius_px)
+}
+
+fn instances(pts: nx.render.Points) -> Vec<Instance> {
+    let out: Vec<Instance> = Vec.with_capacity(pts.pos.len())
+    for i in 0..pts.pos.len() {
+        let at = pts.pos[i]
+        let color = pts.color[i]
+        out.push(Instance { x: at.x, y: at.y, z: at.z, r: color.r, g: color.g, b: color.b, size: pts.size[i] })
+    }
+    out
+}
+
+fn uniforms_of(v: View, look: nx.render.Look, crowd: Crowd) -> Uniforms {
+    let style = match look.style {
+        .Sphere => 0i32,
+        .Glow => 1i32,
+        .Flat => 2i32,
+    }
+    let shading = if look.style == .Flat { 0.0 } else { std.f32.clamp(look.shading, 0.0, 1.0) }
+    Uniforms {
+        eye: std.simd.f32x4.from_array([v.eye.x, v.eye.y, v.eye.z, v.target_depth]),
+        right: std.simd.f32x4.from_array([v.right.x, v.right.y, v.right.z, 0.0]),
+        up: std.simd.f32x4.from_array([v.up.x, v.up.y, v.up.z, 0.0]),
+        forward: std.simd.f32x4.from_array([v.forward.x, v.forward.y, v.forward.z, 0.0]),
+        view: std.simd.f32x4.from_array([v.w.to_f32(), v.h.to_f32(), v.focal, look.radius]),
+        limits: std.simd.i32x4.from_array([crowd.floor, crowd.ceiling, crowd.disc_scale, min_px_of(look)]),
+        look: std.simd.i32x4.from_array([style, (shading * 256.0).to_i32(), crowd.dim, 0i32]),
+    }
+}

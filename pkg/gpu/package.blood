@@ -1,0 +1,18 @@
+/// The GPU point pass of the live native window. Takes, video and goldens use `nx.render`.
+Package {
+    name: "nx.gpu",
+    src: ".",
+    caps: [],
+    // Scheduler: the task pool that counts the crowd in shares.
+    test_caps: [.Scheduler],
+    deps: [Dep { name: "nx.render" }],
+    ffi: Ffi {
+        symbols: ["nx_gpu_*"]
+        linux: Link {
+            c_sources: ["nx_gpu.c"]
+            c_flags: ["-std=c23", "-I/usr/local/include"]
+            libs: ["wgpu_native"]
+            ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"]
+        }
+    },
+}

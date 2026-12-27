@@ -14,12 +14,22 @@ pub struct Scene {
     /// Per map block, the [start, end) range of its neurons in `pts`, empty while it is not loaded.
     pub block_points: Vec<(u64, u64)> = [],
     pub built_rev: u64 = u64.MAX,
+    /// `State.focus_rev` of the hover, selection and lines in the scene.
+    built_focus: u64 = 0u64,
+    /// The points the hover and selection repainted, with what they were before.
+    painted: Vec<(u64, nx.render.Rgb, u8)> = [],
 }
 
-/// Rebuilds `sc` when `s.scene_rev` has moved, reusing its buffers.
+/// Brings `sc` up to `s`, reusing its buffers. A change of hover, selection or a setting that
+/// leaves colours alone patches it; anything else the scene reads rebuilds it.
 pub fn build_scene(mut sc: Scene, s: State, budget: u64) {
-    if s.scene_rev == sc.built_rev { return }
+    if s.scene_rev == sc.built_rev {
+        if s.focus_rev == sc.built_focus { return }
+        if repaint(mut sc, s) { return }
+    }
     sc.built_rev = s.scene_rev
+    sc.built_focus = s.focus_rev
+    sc.painted.clear()
     sc.pts.clear()
     sc.lines.clear()
     sc.ids.clear()
@@ -29,7 +39,53 @@ pub fn build_scene(mut sc: Scene, s: State, budget: u64) {
     let scale = std.num.max(m.params.xy_scale, 1u32).to_f32()
     add_neurons(mut sc, s, scale, budget)
     add_cells(mut sc, s, scale)
+    // Before the hover and selection, whose points then stand over their block's image.
+    sc.pts.bake(sc.block_points.view_of())
+    let _ = paint_focus(mut sc, s)
     add_links(mut sc, s, scale)
+}
+
+// False when a neuron to be painted was left out of the scene by the budget.
+fn repaint(mut sc: Scene, s: State) -> bool {
+    // Backwards, since a neuron both selected and hovered was painted twice.
+    for i in 0..sc.painted.len() {
+        let (at, color, size) = sc.painted[sc.painted.len() - 1u64 - i]
+        sc.pts.paint(at, color, size)
+    }
+    sc.painted.clear()
+    if !paint_focus(mut sc, s) { return false }
+    sc.built_focus = s.focus_rev
+    sc.pts.look = s.render_look()
+    sc.lines.clear()
+    if s.manifest is .Some(m) { add_links(mut sc, s, std.num.max(m.params.xy_scale, 1u32).to_f32()) }
+    true
+}
+
+fn paint_focus(mut sc: Scene, s: State) -> bool {
+    let whole = true
+    for focus in [s.selected, s.hover] {
+        let .Some(id) = focus else { continue }
+        // A neuron whose layer is not loaded has no point either way.
+        if s.map_for(id).is_none() { continue }
+        match sc.point_of(s, id) {
+            .Some(at) => {
+                sc.painted.push((at, sc.pts.color[at], sc.pts.size[at]))
+                sc.pts.paint(at, WHITE, 2u8)
+            }
+            .None => whole = false,
+        }
+    }
+    whole
+}
+
+// A block's ids rise with its points, whether or not the budget dropped some.
+fn Scene.point_of(sc: Scene, s: State, id: u32) -> Option<u64> {
+    let .Some(b) = s.block_of(id) else { return .None }
+    let (start, end) = sc.block_points[b]
+    let within = sc.ids.view_of()[start..end]
+    let at = std.slice.partition_point(within) { (other: u32) -> bool => other < id }
+    if at >= within.len() || within[at] != id { return .None }
+    .Some(start + at)
 }
 
 pub fn Scene.neuron_at(sc: Scene, point_index: u32) -> Option<u32> {
@@ -85,9 +141,7 @@ fn add_neurons(mut sc: Scene, s: State, scale: f32, budget: u64) {
                 let hit = !s.hits.is_empty() && hits.contains(id)
                 if !focused && lit.is_none() && !hit && point_hash(id).to_u64() >= limit { continue }
                 let at = world(block_layer, layer.x[row].to_f32() / scale, layer.y[row].to_f32() / scale)
-                if focused {
-                    sc.pts.push(at, WHITE, 2u8)
-                } else if lit is .Some(value) {
+                if lit is .Some(value) {
                     sc.pts.push(at, dimmed(AMBER, intensity(value, peak)), 2u8)
                 } else if hit {
                     sc.pts.push(at, GREEN, 1u8)
