@@ -68,7 +68,19 @@ pub fn Camera.framing(c: Camera, points: [Vec3], aspect: f32) -> Camera {
 // Not a + (b - a) * t: that form misses `b` at t = 1 by rounding, so a spring never settles.
 fn mix(a: f32, b: f32, t: f32) -> f32 { a * (1.0 - t) + b * t }
 
+/// The turn from yaw `from` to yaw `to` the short way round, in [-pi, pi].
+pub fn yaw_step(from: f32, to: f32) -> f32 {
+    let d = to - from
+    // Left alone inside the range, so a flight that needs no wrapping is bit for bit unchanged.
+    if d >= -std.f32.PI && d <= std.f32.PI { return d }
+    let turn = 2.0 * std.f32.PI
+    d - turn * std.f32.floor((d + std.f32.PI) / turn)
+}
+
 pub fn Camera.lerp(a: Camera, b: Camera, t: f32) -> Camera {
+    let turn = yaw_step(a.yaw, b.yaw)
+    // `b.yaw` itself when nothing wrapped: a.yaw + (b.yaw - a.yaw) can round one bit off it.
+    let yaw_goal = if turn == b.yaw - a.yaw { b.yaw } else { a.yaw + turn }
     Camera {
         target: Vec3 {
             x: mix(a.target.x, b.target.x, t),
@@ -76,7 +88,7 @@ pub fn Camera.lerp(a: Camera, b: Camera, t: f32) -> Camera {
             z: mix(a.target.z, b.target.z, t),
         },
         distance: mix(a.distance, b.distance, t),
-        yaw: mix(a.yaw, b.yaw, t),
+        yaw: mix(a.yaw, yaw_goal, t),
         pitch: mix(a.pitch, b.pitch, t),
         fov_deg: mix(a.fov_deg, b.fov_deg, t),
     }

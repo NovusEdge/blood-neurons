@@ -70,6 +70,26 @@ test "a flight reaches its goal and ends" {
     }
 }
 
+// `lerp` turns the short way, so the yaw it arrives at differs from the goal's by whole turns.
+// Comparing the two as plain numbers would leave the flight running for ever.
+test "a flight home after several orbits turns less than one circle and ends" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, "specs/fixtures/pack/tiny_none")?
+        let _ = apply(mut s, .Orbit { dyaw: 20.0, dpitch: 0.0 })
+        let start = s.cam.yaw
+        let _ = apply(mut s, .Home)
+        let goal = s.cam_goal
+        let farthest = 0.0f32
+        for _ in 0..200 {
+            if s.cam_goal.is_none() { break }
+            let _ = update(mut s, .Tick)
+            if s.cam_goal.is_some() { farthest = std.f32.max(farthest, std.f32.abs(s.cam.yaw - start)) }
+        }
+        assert s.cam_goal.is_none() && goal == .Some(s.cam)
+        assert farthest < std.f32.PI
+    }
+}
+
 test "manual camera control cancels a flight" {
     provide { std.sys.Host } {
         let s = opened(.Native, "specs/fixtures/pack/tiny_none")?

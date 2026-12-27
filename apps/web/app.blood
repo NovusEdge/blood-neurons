@@ -16,6 +16,8 @@ pub struct Model {
     frame: nx.render.Frame,
     /// `app.rev` of the map in `frame`.
     frame_rev: u64,
+    /// The camera of the map in `frame`.
+    frame_cam: Option<nx.render.Camera>,
     /// `app.rev` the ui was last drawn from, to notice changes made between ui events.
     drawn_rev: u64,
     /// The map slot the last frame was asked for, in device pixels.
@@ -24,6 +26,9 @@ pub struct Model {
     /// Device pixels per CSS pixel. Pointer positions are CSS pixels.
     dpr: f32,
     tick_ns: u64,
+    /// The take `?bench` plays, and where it is in it.
+    bench: Option<nx.app.Take>,
+    bench_at: nx.app.BenchCursor,
 }
 
 pub fn Model.new() -> Model {
@@ -33,12 +38,33 @@ pub fn Model.new() -> Model {
         scene: nx.app.Scene {},
         frame: nx.render.Frame.new(),
         frame_rev: std.u64.MAX,
+        frame_cam: .None,
         drawn_rev: 0u64,
         slot_w: 0u32,
         slot_h: 0u32,
         dpr: 1.0,
         tick_ns: 0u64,
+        bench: .None,
+        bench_at: nx.app.BenchCursor {},
     }
+}
+
+/// Returns the take's frame count, 0 when it cannot be read.
+pub fn load_bench(mut m: Model, json: [u8]) -> u32 {
+    match try nx.app.parse_take(json) {
+        .Ok(take) => {
+            let frames = take.frames
+            m.bench = .Some(move take)
+            frames
+        }
+        .Err(_) => 0u32,
+    }
+}
+
+/// Applies the loaded take's commands for `frame` and returns the band they lead to.
+pub fn step_bench(mut m: Model, frame: u32) -> u32 {
+    if m.bench is .Some(take) { nx.app.bench_step(mut m.app, take, frame, mut m.bench_at) }
+    m.bench_at.band
 }
 
 pub fn draw(m: Model, mut v: ui.View<nx.view.ViewMsg>) {
@@ -103,7 +129,17 @@ pub fn render_if_needed(mut m: Model, w: u32, h: u32) -> u32 {
     m.frame.reserve_points(m.scene.pts.pos.len())
     nx.render.render(mut m.frame, m.app.cam, m.scene.pts, m.scene.lines)
     m.frame_rev = m.app.rev
+    // A zoom, pan or flight moves neurons under a pointer that stayed put.
+    let moved = resized || m.frame_cam != .Some(m.app.cam)
+    m.frame_cam = .Some(m.app.cam)
+    if moved && m.app.pointer is .Some((x, y)) { hover_under(mut m, x, y) }
     1u32
+}
+
+/// Whether the host should wake the ui again on the next animation frame: a flight is running,
+/// or the state moved since the ui was drawn, as when a render picks a new hover.
+pub fn busy(m: Model) -> bool {
+    m.app.cam_goal.is_some() || m.app.rev != m.drawn_rev
 }
 
 /// `Frame.resize` clamps each side on its own, which would stretch the map.

@@ -131,11 +131,12 @@ pub fn encode_chunk(kind: u16, cols: [Column]) -> Vec<u8> fails { PackError } {
 }
 
 /// One directory entry of a decoded chunk; `offset` is from the start of the chunk.
-pub struct ColumnRef { pub name: str, pub dtype: DType, pub count: u64, pub offset: u64 }
+struct ColumnRef { name: str, dtype: DType, count: u64, offset: u64 }
 
-pub struct Chunk { pub kind: u16, pub raw: Vec<u8>, pub cols: Vec<ColumnRef> }
+/// Other packages get one only from `open_chunk`, so its bytes have passed the manifest's hash.
+pub struct Chunk { kind: u16, raw: Vec<u8>, cols: Vec<ColumnRef> }
 
-pub fn decode_chunk(move raw: Vec<u8>) -> Chunk fails { PackError } {
+fn decode_chunk(move raw: Vec<u8>) -> Chunk fails { PackError } {
     let len = raw.len()
     if len < HEADER_LEN { fail PackError.Truncated { what: "chunk header" } }
     if raw[0u64..4u64] != std.bytes.of_str("NXC1") { fail PackError.Magic }

@@ -6,6 +6,8 @@ mkdir -p out/web
 blood pkg fetch
 blood build nx.web --cdylib --target wasm32-unknown-unknown -o out/web/surface.wasm
 cp web/index.html web/main.js web/bridge.js web/map_canvas.js out/web/
+# The licences travel with every copy of the site.
+cp LICENSE NOTICE out/web/
 # The camera path of `?bench`.
 cp replay/flythrough.json out/web/
 rm -rf out/web/vendor

@@ -33,7 +33,7 @@ fn qwen_pack() -> nx.pack.PackFiles needs { std.sys.Fs } fails { std.sys.IoError
             lod_grid: 24u32, xy_scale: 65535u32,
         },
         lenses: [], default_lens: 0u32, stats: [], enums: [], vocab_local_count: 0u32,
-        vocab_block: 8u32, index_block: 8u32, sources: [], notices: [],
+        vocab_block: 8u32, index_firsts: [], sources: [], notices: [],
     })?
 }
 

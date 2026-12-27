@@ -138,18 +138,6 @@ pub fn compare(a: Descriptor, b: Descriptor) -> Match {
     Match { kind, fields }
 }
 
-/// Id of an MLP neuron; `group` is the expert id, 0 for dense.
-pub fn Descriptor.neuron_id(d: Descriptor, layer: u32, group: u32, index: u32) -> Option<u32> {
-    for i in 0..d.ranges.len() {
-        // "mlp" is the kind of both dense MLPs and experts.
-        if d.ranges[i].kind == "mlp" && d.ranges[i].layer == layer && d.ranges[i].group == group {
-            if index >= d.ranges[i].count { return .None }
-            return .Some(d.ranges[i].id_base + index)
-        }
-    }
-    .None
-}
-
 /// (range index, layer, index within the range), or `.None` at or above `neuron_count`.
 pub fn Descriptor.address_of(d: Descriptor, id: u32) -> Option<(u32, u32, u32)> {
     let lo = 0u64

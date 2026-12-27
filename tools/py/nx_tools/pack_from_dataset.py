@@ -17,6 +17,7 @@ from . import dataset as DS
 from . import pack_ref as P
 
 TOKENS_PER_POLE, LINKS_PER_DIRECTION, LOD_GRID, XY_SCALE = 6, 6, 24, 65535
+INDEX_BYTES = 512 * 1024
 CANONICAL_NAN = np.frombuffer((0x7FC00000).to_bytes(4, "little"), "<f4")[0]
 
 
@@ -227,8 +228,21 @@ class _Derived:
         return [("ids", _u4([first, len(texts)])), ("global", _u4(self.tokens[first:first + block])),
                 ("txt_off", _u4(offsets)), ("txt", np.frombuffer(b"".join(texts), "u1"))]
 
-    def token_index(self, first, block):
-        count = min(block, len(self.tokens) - first)
+    def index_firsts(self, index_bytes):
+        """First local id of each token index block (specs/pack-format.md, `token_index`)."""
+        postings = [0] * len(self.tokens)
+        for row in self.lens:
+            postings[row[4]] += 1
+        firsts, size = [], 0
+        for token, count in enumerate(postings):
+            cost = 6 * count + 4
+            if not firsts or size + cost > index_bytes:
+                firsts.append(token)
+                size = 0
+            size += cost
+        return firsts
+
+    def token_index(self, first, count):
         postings_of = {}
         for n, lens, pole, rank, token, _ in self.lens:
             if first <= token < first + count:
@@ -241,7 +255,7 @@ class _Derived:
                 ("post_lens", _u1([p[0] for p in postings])), ("post_pole", _u1([p[3] for p in postings]))]
 
 
-def build(dataset_dir, out, *, vocab_block, index_block, detail_neurons, codec="zstd", seg_limit=P.SEG_LIMIT,
+def build(dataset_dir, out, *, vocab_block, index_bytes, detail_neurons, codec="zstd", seg_limit=P.SEG_LIMIT,
           edit=None) -> dict:
     """Writes the pack to `out` and returns its manifest.
 
@@ -255,8 +269,9 @@ def build(dataset_dir, out, *, vocab_block, index_block, detail_neurons, codec="
                for first in range(0, d.neuron_count, detail_neurons)]
     chunks += [("vocab_block", f"V{first:08d}", d.vocab_block(first, vocab_block))
                for first in range(0, local_count, vocab_block)]
-    chunks += [("token_index", f"T{first:08d}", d.token_index(first, index_block))
-               for first in range(0, local_count, index_block)]
+    firsts = d.index_firsts(index_bytes)
+    chunks += [("token_index", f"T{first:08d}", d.token_index(first, end - first))
+               for first, end in zip(firsts, firsts[1:] + [local_count])]
 
     writer = P.PackWriter(out, seg_limit)
     for kind, key, cols in chunks:
@@ -273,7 +288,7 @@ def build(dataset_dir, out, *, vocab_block, index_block, detail_neurons, codec="
         "stats": d.stat_names,
         "enums": d.manifest["enums"],
         "vocab": {"local_count": local_count, "block": vocab_block},
-        "index": {"block": index_block},
+        "index": {"firsts": firsts},
         "sources": d.manifest["sources"],
         "notices": [f"{s['name']} {s['revision']}: {s['licence']}" for s in d.manifest["sources"]],
     })
@@ -285,11 +300,11 @@ def main(argv=None):
     parser.add_argument("pack_dir", type=Path)
     parser.add_argument("--codec", choices=("zstd", "none"), default="zstd")
     parser.add_argument("--vocab-block", type=int, default=8192)
-    parser.add_argument("--index-block", type=int, default=4096)
+    parser.add_argument("--index-bytes", type=int, default=INDEX_BYTES)
     parser.add_argument("--detail-neurons", type=int, default=64, help="neurons per detail block")
     args = parser.parse_args(argv)
     build(args.dataset_dir, args.pack_dir, codec=args.codec, vocab_block=args.vocab_block,
-          index_block=args.index_block, detail_neurons=args.detail_neurons)
+          index_bytes=args.index_bytes, detail_neurons=args.detail_neurons)
 
 
 if __name__ == "__main__":

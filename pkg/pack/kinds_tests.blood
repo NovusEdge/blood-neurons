@@ -28,7 +28,7 @@ fn tiny() -> Manifest fails { std.json.Bad, PackError } {
         enums: Vec.new(),
         vocab_local_count: 30u32,
         vocab_block: 8u32,
-        index_block: 8u32,
+        index_firsts: [0u32],
         sources: Vec.new(),
         notices: Vec.new(),
     })?

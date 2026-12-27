@@ -22,4 +22,4 @@ Model datasets and packs are not in the repository. `specs/fixtures/` holds a ti
 
 ## Licence
 
-The code is [Apache-2.0](LICENSE). Third-party data keeps its own licences, listed in [NOTICE](NOTICE).
+The code is [Apache-2.0](LICENSE). Third-party code and data keep their own licences, listed in [NOTICE](NOTICE). The data comes from the [Qwen3.5-4B neuron catalog](https://huggingface.co/datasets/bubskee/qwen3.5-4b-neuron-catalog) (bubskee), the [neuron-explorer](https://github.com/lyramakesmusic/neuron-explorer) caches (lyramakesmusic) and the Qwen3.5-4B tokenizer.

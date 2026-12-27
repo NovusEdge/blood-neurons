@@ -3,14 +3,14 @@
 # `daytona exec` session. Runs inside the sandbox.
 # Preview URL, from the laptop: daytona preview-url "$NX_SANDBOX" --port 8080
 #
-# Packs come from NX_PACKS_DIR, which holds registry.json. Without it: /data/packs once a
-# registry is there, else the tiny fixture pack staged in out/packs.
+# Packs come from NX_PACKS_DIR, which holds registry.json, or is "tiny" for the fixture pack
+# staged in out/packs. Without it: /data/packs once a registry is there, else the fixture.
 set -eu
 cd "$(dirname "$0")/.."
 packs="${NX_PACKS_DIR:-}"
 port="${NX_PORT:-8080}"
 if [ -z "$packs" ] && [ -f /data/packs/registry.json ]; then packs=/data/packs; fi
-if [ -z "$packs" ]; then
+if [ -z "$packs" ] || [ "$packs" = tiny ]; then
   packs="$PWD/out/packs"
   rm -rf "$packs"
   mkdir -p "$packs"
@@ -26,7 +26,9 @@ entry = {"name": "nx-tiny", "variant": "fixture", "descriptor_hash": manifest["d
 EOF
 fi
 mkdir -p out
-cat > out/Caddyfile <<EOF
+# One server per port, so that the gate can serve beside a running preview.
+config="out/Caddyfile.$port"
+cat > "$config" <<EOF
 {
 	admin off
 }
@@ -43,9 +45,9 @@ cat > out/Caddyfile <<EOF
 	}
 }
 EOF
-pkill -x caddy 2>/dev/null || true
-while pgrep -x caddy >/dev/null; do sleep 1; done
-setsid nohup caddy run --config out/Caddyfile --adapter caddyfile >/tmp/caddy.log 2>&1 &
+pkill -f "caddy run --config $config " 2>/dev/null || true
+while pgrep -f "caddy run --config $config " >/dev/null; do sleep 1; done
+setsid nohup caddy run --config "$config" --adapter caddyfile >"/tmp/caddy-$port.log" 2>&1 &
 for _ in $(seq 30); do
   curl -sf -o /dev/null "localhost:$port/packs/registry.json" && break
   sleep 1

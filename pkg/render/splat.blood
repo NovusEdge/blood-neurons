@@ -5,7 +5,7 @@ pub fn render(mut f: Frame, cam: Camera, pts: Points, lines: [Line]) {
 }
 
 /// `render` with a chosen band count. The image is the same for every count; bands shorter
-/// than 8 rows are merged.
+/// than 16 rows are merged.
 pub fn render_bands(mut f: Frame, cam: Camera, pts: Points, lines: [Line], bands: u32) {
     let (view, band_rows) = prepare(mut f, cam, pts, bands)
     let width = f.w.to_u64()

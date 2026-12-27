@@ -9,7 +9,7 @@ pub struct ManifestBase {
     pub enums: Vec<(str, Vec<str>)>,
     pub vocab_local_count: u32,
     pub vocab_block: u32,
-    pub index_block: u32,
+    pub index_firsts: Vec<u32>,
     pub sources: Vec<(str, str, str)>,
     pub notices: Vec<str>,
 }
@@ -118,8 +118,8 @@ fn manifest_value(
 ) -> std.json.Value {
     let doc = Obj.new()
     doc.text("format", "nx.pack")
-    doc.int("version", 1u64)
-    doc.int("min_reader", 1u64)
+    doc.int("version", READER_VERSION.to_u64())
+    doc.int("min_reader", READER_VERSION.to_u64())
     doc.put("descriptor", base.descriptor_json.clone())
     doc.text("descriptor_hash", descriptor_hash)
     doc.put("params", params_value(base.params))
@@ -134,7 +134,11 @@ fn manifest_value(
     vocab.int("block", base.vocab_block.to_u64())
     doc.put("vocab", vocab.value())
     let index = Obj.new()
-    index.int("block", base.index_block.to_u64())
+    let firsts: buf<std.json.Value> = std.buf.new()
+    for i in 0..base.index_firsts.len() {
+        std.buf.push(mut firsts, std.json.Value.from_u64(base.index_firsts[i].to_u64()))
+    }
+    index.put("firsts", std.json.Value.List { items: firsts })
     doc.put("index", index.value())
     doc.put("segments", segments_value(segments))
     doc.put("chunks", chunks_value(chunks))

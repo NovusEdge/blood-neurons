@@ -15,16 +15,13 @@ pub enum EngineState {
     Failed { message: str }
 }
 
-/// The neurons of one (layer, group), which are one map chunk.
-pub struct MapBlock { layer: u32, group: u32, id_base: u32, count: u32, key: str }
-
 pub struct State {
     target: Target,
     pack_url: str,
     phase: Phase,
     manifest: Option<nx.pack.Manifest>,
     overview: Option<nx.pack.Overview>,
-    blocks: Vec<MapBlock>,
+    blocks: Vec<nx.pack.MapBlock>,
     maps: Vec<Option<nx.pack.MapLayer>>,
     map_slots: Vec<Slot>,
     /// Detail blocks and their slots are keyed by the block's first neuron id.
@@ -63,7 +60,10 @@ pub struct State {
     pending: Map<u32, Purpose>,
     next_id: u32,
     cache: CacheIndex,
+    /// Moves on every change the host has to render.
     rev: u64,
+    /// Moves only with what `build_scene` reads: the camera and the frame size are not in the scene.
+    scene_rev: u64,
     log: Vec<str>,
 }
 
@@ -109,8 +109,14 @@ pub fn State.new(target: Target) -> State {
         next_id: 0u32,
         cache: CacheIndex.new(WEB_CACHE_CAP),
         rev: 0u64,
+        scene_rev: 0u64,
         log: Vec.new(),
     }
+}
+
+fn State.touch_scene(mut s: State) {
+    s.rev += 1u64
+    s.scene_rev += 1u64
 }
 
 pub fn State.ready(s: State) -> bool {

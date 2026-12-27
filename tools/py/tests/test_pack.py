@@ -90,7 +90,10 @@ def test_two_kinds_in_one_layer_share_one_map_chunk_key():
     (lambda m: m["descriptor"]["meta"].pop("hash"), "meta.hash is missing"),
     (lambda m: m["stats"].reverse(), "stats are not in ascending"),
     (lambda m: m["lenses"].reverse(), "lenses are not in ascending"),
-    (lambda m: m.update(min_reader=2), "below min_reader"),
+    (lambda m: m.update(min_reader=3), "below min_reader"),
+    # A search would binary search a gap or a disorder into the wrong block.
+    (lambda m: m["index"]["firsts"].pop(1), "do not match index.firsts"),
+    (lambda m: m["index"]["firsts"].reverse(), "index.firsts must ascend"),
 ])
 def test_validator_checks_manifest_members(tmp_path, change, expected):
     build(tmp_path, codec="none")
@@ -183,7 +186,7 @@ def test_weight_quantization_rounds_halves_away_from_zero():
 
 
 @pytest.mark.parametrize("variant, expected", [
-    ("min_reader_2", "min_reader"),
+    ("min_reader_3", "min_reader"),
     ("truncated_manifest", "manifest parse"),
     ("flipped_chunk", "chunk L00: chunk: sha256"),
     ("unknown_dtype", "unknown dtype 11"),

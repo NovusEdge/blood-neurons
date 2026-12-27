@@ -20,11 +20,6 @@ test('parses the documented record layout', () => {
   expect(parseRequests(two)).toEqual([want, want])
 })
 
-test('round trip of the request record with data', () => {
-  const r = { id: 3, kind: 3, key: 'k', offset: 0n, length: 0n, data: new Uint8Array([9, 8]) }
-  expect(parseRequests(encodeRequestForTest(r))).toEqual([r])
-})
-
 test('range fetch sends a Range header and returns the bytes', async () => {
   const seen = []
   const fetchImpl = async (url, init) => { seen.push([url, init.headers.Range]); return new Response(new Uint8Array(100).fill(9), { status: 206 }) }

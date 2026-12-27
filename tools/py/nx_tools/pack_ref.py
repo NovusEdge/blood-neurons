@@ -10,7 +10,8 @@ import zstandard
 from . import descriptor as desc
 from .descriptor import canonical_json, descriptor_hash
 
-READER_VERSION = 1
+# 2: index.firsts replaced index.block.
+READER_VERSION = 2
 MAGIC = b"NXC1"
 KINDS = {"overview": 1, "map_layer": 2, "detail_block": 3, "vocab_block": 4, "token_index": 5}
 # 6 is reserved for rollouts and 7 for contexts, so a v1 validator accepts any unknown kind from here up.
@@ -119,7 +120,7 @@ class PackWriter:
 
     def finish(self, manifest_base: dict) -> dict:
         self._flush()
-        manifest = dict(manifest_base, format="nx.pack", version=1, min_reader=1, segments=self.segments, chunks=self.chunks)
+        manifest = dict(manifest_base, format="nx.pack", version=READER_VERSION, min_reader=READER_VERSION, segments=self.segments, chunks=self.chunks)
         manifest["descriptor_hash"] = descriptor_hash(manifest["descriptor"])
         (self.out / "manifest.json").write_bytes(canonical_json(manifest))
         return manifest
@@ -171,7 +172,7 @@ def _validate(pack_dir, errors):
         errors.append(f"manifest.json: canonical JSON: {e}")
     if manifest["format"] != "nx.pack":
         errors.append(f"manifest.json: format is {manifest['format']!r}, expected 'nx.pack'")
-    if manifest["version"] != 1:
+    if manifest["version"] != READER_VERSION:
         errors.append(f"manifest.json: unknown version {manifest['version']}")
     if manifest["version"] < manifest["min_reader"]:
         errors.append(f"manifest.json: version {manifest['version']} is below min_reader {manifest['min_reader']}")
@@ -315,11 +316,16 @@ def _check_chunks(pack_dir, manifest, errors):
     _check_coverage("detail blocks", spans["detail_block"], manifest["descriptor"]["addressing"]["neuron_count"], errors)
     _check_token_order(pack_dir, manifest, errors)
     local_count = manifest["vocab"]["local_count"]
-    for kind, block in (("vocab_block", manifest["vocab"]["block"]), ("token_index", manifest["index"]["block"])):
-        # Readers find the block of a local id by division, so block boundaries are fixed.
-        expected = [(first, min(block, local_count - first)) for first in range(0, local_count, block)]
-        if sorted(spans[kind]) != expected:
-            errors.append(f"manifest.json: {kind} chunks must cover 0..{local_count} in blocks of {block}")
+    block = manifest["vocab"]["block"]
+    # Readers find the vocab block of a local id by division, so its boundaries are fixed.
+    if sorted(spans["vocab_block"]) != [(f, min(block, local_count - f)) for f in range(0, local_count, block)]:
+        errors.append(f"manifest.json: vocab_block chunks must cover 0..{local_count} in blocks of {block}")
+    # And the index block of one by binary search over these.
+    firsts = manifest["index"]["firsts"]
+    if firsts != sorted(set(firsts)) or firsts[:1] != [0][:local_count] or any(f >= local_count for f in firsts):
+        errors.append(f"manifest.json: index.firsts must ascend from 0 and stay below {local_count}")
+    elif sorted(spans["token_index"]) != [(a, b - a) for a, b in zip(firsts, firsts[1:] + [local_count])]:
+        errors.append("manifest.json: token_index chunks do not match index.firsts")
 
 
 def _check_coverage(what, spans, total, errors):

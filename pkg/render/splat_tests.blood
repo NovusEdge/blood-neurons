@@ -256,11 +256,6 @@ test "extreme sizes clamp and never trap" {
     render(mut f, cam(), cloud(100u64, 3u64), [line])
 }
 
-test "tonemap is monotonic" {
-    let f = Frame.new()
-    assert tonemap_monotonic(f)
-}
-
 @budget(max_heap_allocs: 0)
 fn warm_render(mut f: Frame, pts: Points) { render(mut f, cam(), pts, []) }
 

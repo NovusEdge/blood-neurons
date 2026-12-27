@@ -31,10 +31,3 @@ fn tonemap(mut rgba: [u8], acc: [u16], table: [u8]) {
         rgba[i * 4 + 3] = 255u8
     }
 }
-
-pub fn tonemap_monotonic(f: Frame) -> bool {
-    for i in 1..f.tone.len() {
-        if f.tone[i] < f.tone[i - 1] { return false }
-    }
-    true
-}

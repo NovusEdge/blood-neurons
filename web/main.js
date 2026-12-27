@@ -112,22 +112,14 @@ async function settled() {
 // `?bench=N`: N frames of the flythrough's camera path, each rendered whether or not it changed,
 // as `nx-native --bench` does. `render` times nx_render, `frame` adds the copy to the canvas.
 async function bench(frames) {
-  const take = await (await fetch('flythrough.json', { cache: 'no-cache' })).json()
+  const take = new Uint8Array(await (await fetch('flythrough.json', { cache: 'no-cache' })).arrayBuffer())
+  const takeFrames = withBytes(take, (p, len) => app.nx_bench_load(handle, p, len))
+  if (!takeFrames) throw Error('flythrough.json is not a take')
   await settled()
   benching = true
-  const flights = { Home: 'home', FlyToLayer: 'mid', FlyToNeuron: 'near' }
   const times = []
-  let cursor = 0, band = 'home'
   for (let i = 0; i < frames; i++) {
-    const n = i % take.frames
-    if (n === 0) [cursor, band] = [0, 'home']
-    while (cursor < take.steps.length && take.steps[cursor].frame <= n) {
-      const { cmd } = take.steps[cursor++]
-      // The pack stays loaded and the window keeps its size.
-      if (cmd.OpenPack || cmd.Resize) continue
-      band = flights[Object.keys(cmd)[0]] ?? band
-      withText(JSON.stringify(cmd), (p, len) => app.nx_command(handle, p, len))
-    }
+    const band = ['home', 'mid', 'near'][app.nx_bench_step(handle, i % takeFrames)]
     wakeUi()
     await nextFrame()
     app.nx_redraw(handle)

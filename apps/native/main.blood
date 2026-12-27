@@ -9,7 +9,8 @@ struct Host {
     image: ui.ImageId,
     w: u32,
     h: u32,
-    pointer_moved: bool,
+    /// The pointer or what is under it has changed since the last pick.
+    repick: bool,
 }
 
 /// The map's render side, kept outside `Host` so that drawing the UI never borrows it.
@@ -18,13 +19,15 @@ struct Screen {
     frame: nx.render.Frame,
     /// `State.rev` of the image on screen.
     drawn_rev: u64,
+    /// The camera of the image on screen.
+    drawn_cam: Option<nx.render.Camera>,
     times: Times,
 }
 
 /// Nanoseconds per frame and phase.
 struct Times {
     scene: Vec<u64> = [],
-    /// Scene builds on frames where the state had moved, so the scene was rebuilt.
+    /// The frames of `scene` that rebuilt it.
     rebuild: Vec<u64> = [],
     splat: Vec<u64> = [],
     upload: Vec<u64> = [],
@@ -55,7 +58,7 @@ fn to_frame_px(x: f32, y: f32, slot: ui.Rect, fw: u32, fh: u32) -> (f32, f32) {
 fn on_view(mut h: Host, move m: nx.view.ViewMsg) {
     let commands = nx.view.to_commands(h.s, h.u, m)
     nx.view.track(mut h.u, m)
-    if m is .Pointer { .. } { h.pointer_moved = true }
+    if m is .Pointer { .. } { h.repick = true }
     for c in move commands { let _ = nx.app.update(mut h.s, .Cmd { c }) }
 }
 
@@ -80,12 +83,12 @@ fn new_host(a: Args) -> Host {
         image: ui.ImageId.none(),
         w: a.w,
         h: a.h,
-        pointer_moved: false,
+        repick: false,
     }
 }
 
 fn new_screen() -> Screen {
-    Screen { scene: nx.app.Scene {}, frame: nx.render.Frame.new(), drawn_rev: std.u64.MAX, times: Times {} }
+    Screen { scene: nx.app.Scene {}, frame: nx.render.Frame.new(), drawn_rev: std.u64.MAX, drawn_cam: .None, times: Times {} }
 }
 
 /// The map slot of the open window in points, and the pixel size to render it at.
@@ -135,7 +138,7 @@ fn Screen.refresh(
     let resized = sc.frame.resize(width, height)
     if !force && !resized && h.s.rev == sc.drawn_rev { return false }
 
-    let moved = sc.scene.built_rev != h.s.rev
+    let rebuilt = sc.scene.built_rev != h.s.scene_rev
     let start = std.perf.now_ns()
     nx.app.build_scene(mut sc.scene, h.s, nx.app.POINT_BUDGET_NATIVE)
     let built = std.perf.now_ns()
@@ -149,9 +152,12 @@ fn Screen.refresh(
     h.image = image
     h.u.points = sc.scene.pts.pos.len()
     sc.drawn_rev = h.s.rev
+    // A zoom, pan or flight moves neurons under a pointer that stayed put.
+    if resized || sc.drawn_cam != .Some(h.s.cam) { h.repick = true }
+    sc.drawn_cam = .Some(h.s.cam)
 
     sc.times.scene.push(built - start)
-    if moved { sc.times.rebuild.push(built - start) }
+    if rebuilt { sc.times.rebuild.push(built - start) }
     sc.times.splat.push(rendered - built)
     sc.times.upload.push(uploaded - rendered)
     true
@@ -186,7 +192,7 @@ fn hundredths(ms: f64) -> str {
 
 fn print_times(t: Times) needs { std.sys.Stdio } {
     print_phase("scene build      ", t.scene)
-    print_phase("  camera moved   ", t.rebuild)
+    print_phase("  rebuilt        ", t.rebuild)
     print_phase("splat            ", t.splat)
     print_phase("upload           ", t.upload)
     print_phase("ui draw (view)   ", t.view)
@@ -233,8 +239,8 @@ fn run_interactive(a: Args) -> u8 needs { std.tasks.Tasks, ui.WindowHost, nx.app
             h.u.fps = 1_000_000_000.0 / std.num.max(work, 1u64).to_f32()
             r.invalidate(ui.app.MAIN)
         }
-        if h.pointer_moved {
-            h.pointer_moved = false
+        if h.repick {
+            h.repick = false
             screen.hover(r, mut h)
             r.invalidate(ui.app.MAIN)
         }
@@ -265,19 +271,9 @@ fn bench_take(a: Args) -> nx.app.Take needs { std.sys.Fs } fails { HostError } {
     fail HostError { why: "no flythrough.json here; pass --take FILE" }
 }
 
-/// Which kind of view the take's last flight led to. Frame cost depends mostly on this.
-fn band_after(band: u64, c: nx.app.Command) -> u64 {
-    match c {
-        .Home => 0u64,
-        .FlyToLayer { .. } => 1u64,
-        .FlyToNeuron { .. } => 2u64,
-        _ => band,
-    }
-}
-
-fn print_bands(t: Times, band: Vec<u64>) needs { std.sys.Stdio } {
+fn print_bands(t: Times, band: Vec<u32>) needs { std.sys.Stdio } {
     let names = ["home", "mid ", "near"]
-    for b in 0u64..3u64 {
+    for b in 0u32..3u32 {
         let splat: Vec<u64> = Vec.new()
         let whole: Vec<u64> = Vec.new()
         for i in 0u64..band.len() {
@@ -285,6 +281,7 @@ fn print_bands(t: Times, band: Vec<u64>) needs { std.sys.Stdio } {
             splat.push(t.splat[i])
             whole.push(t.whole[i])
         }
+        let b = b.to_u64()
         print_phase("band ${names[b]} splat  ", splat)
         print_phase("band ${names[b]} frame  ", whole)
     }
@@ -314,34 +311,19 @@ fn run_bench(a: Args, frames: u64) -> u8 needs { std.tasks.Tasks, ui.WindowHost,
     if !next_turn(mut r, mut h, mut view_ns) { fail HostError { why: "could not open a window" } }
 
     let screen = new_screen()
-    let cursor = 0u64
-    let band = 0u64
-    let bands: Vec<u64> = Vec.new()
+    let at = nx.app.BenchCursor {}
+    let bands: Vec<u32> = Vec.new()
     let fewest = std.u64.MAX
     let most = 0u64
     for i in 0u64..frames {
         let n = (i % std.num.max(take.frames, 1u32).to_u64()).to_u32()
-        if n == 0u32 {
-            cursor = 0u64
-            band = 0u64
-        }
-        while cursor < take.steps.len() && take.steps[cursor].0 <= n {
-            match take.steps[cursor].1.clone() {
-                // The pack stays loaded and the window keeps its size.
-                .OpenPack { .. } | .Resize { .. } => {},
-                c => {
-                    band = band_after(band, c)
-                    let _ = nx.app.apply(mut h.s, move c)
-                },
-            }
-            cursor += 1u64
-        }
+        nx.app.bench_step(mut h.s, take, n, mut at)
         settle(mut h.s)
         let _ = nx.app.update(mut h.s, .Tick)
 
         let start = std.perf.now_ns()
         if !screen.refresh(mut r, mut h, true) { break }
-        bands.push(band)
+        bands.push(at.band)
         r.invalidate(ui.app.MAIN)
         view_ns = 0u64
         let before = std.perf.now_ns()

@@ -142,7 +142,7 @@ fn State.set_hover(mut s: State, id: Option<u32>) -> Outcome {
     }
     if s.hover != id {
         s.hover = id
-        s.rev += 1u64
+        s.touch_scene()
         s.want_focused()
     }
     Outcome.Done
@@ -153,7 +153,7 @@ fn State.set_selected(mut s: State, id: Option<u32>) -> Outcome {
     if id is .Some(n) {
         if s.refuse_neuron(n) is .Some(why) { return rejected(why) }
     }
-    if s.selected != id { s.rev += 1u64 }
+    if s.selected != id { s.touch_scene() }
     s.selected = id
     s.want_focused()
     Outcome.Done
@@ -176,7 +176,7 @@ fn State.set_lens(mut s: State, lens: u32) -> Outcome {
     if !known { return rejected("this pack has no lens $lens") }
     if s.lens != lens {
         s.lens = lens
-        s.rev += 1u64
+        s.touch_scene()
         s.want_focused()
     }
     Outcome.Done
@@ -186,7 +186,7 @@ fn State.set_mode(mut s: State, mode: Mode) -> Outcome {
     if s.manifest.is_none() { return no_pack() }
     if s.mode != mode {
         s.mode = mode
-        s.rev += 1u64
+        s.touch_scene()
     }
     Outcome.Done
 }
@@ -201,7 +201,7 @@ fn State.search(mut s: State, query: str) -> Outcome {
     s.matched = .None
     s.search_wait = true
     s.want_all_vocab()
-    s.rev += 1u64
+    s.touch_scene()
     // With every block already loaded nothing is pending, so no pump would come to finish it.
     s.advance_search()
     Outcome.Done
@@ -216,7 +216,7 @@ fn State.clear_search(mut s: State) -> Outcome {
         s.hit_tiers = Vec.new()
         s.matched = .None
         s.search_wait = false
-        s.rev += 1u64
+        s.touch_scene()
     }
     Outcome.Done
 }

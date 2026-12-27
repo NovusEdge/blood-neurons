@@ -13,19 +13,10 @@ struct Block { layer: u32, group: u32, id_base: u32, count: u32 }
 fn Block.holds(b: Block, neuron: u32) -> bool { neuron >= b.id_base && neuron - b.id_base < b.count }
 
 fn blocks_of(d: nx.formats.Descriptor) -> Vec<Block> {
+    let shared = nx.pack.map_blocks(d)
     let out: Vec<Block> = Vec.new()
-    for i in 0..d.ranges.len() {
-        let n = out.len()
-        if n > 0u64 && out[n - 1u64].layer == d.ranges[i].layer && out[n - 1u64].group == d.ranges[i].group {
-            out[n - 1u64].count += d.ranges[i].count
-        } else {
-            out.push(Block {
-                layer: d.ranges[i].layer,
-                group: d.ranges[i].group,
-                id_base: d.ranges[i].id_base,
-                count: d.ranges[i].count,
-            })
-        }
+    for i in 0..shared.len() {
+        out.push(Block { layer: shared[i].layer, group: shared[i].group, id_base: shared[i].id_base, count: shared[i].count })
     }
     out
 }

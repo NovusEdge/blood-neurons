@@ -334,6 +334,25 @@ fn build_vocab_block(vocab: LocalVocab, first: u64, size: u64) -> nx.pack.VocabB
     nx.pack.VocabBlock { first: first.to_u32(), global, txt_off, txt: txt.into_vec() }
 }
 
+/// First local id of each token index block. `postings` are sorted by token. A block takes
+/// tokens while 6 bytes a posting and 4 a token stay within `limit`, and always at least one.
+fn index_block_firsts(postings: [Posting], local_count: u64, limit: u64) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    let from = 0u64
+    let size = 0u64
+    for token in 0..local_count {
+        let start = from
+        while from < postings.len() && postings[from].token.to_u64() == token { from += 1u64 }
+        let cost = 6u64 * (from - start) + 4u64
+        if out.is_empty() || size + cost > limit {
+            out.push(token.to_u32())
+            size = 0u64
+        }
+        size += cost
+    }
+    out
+}
+
 /// `postings` is sorted by `posting_order`; `from` is where the block's first token starts.
 fn build_token_block(postings: [Posting], start: u64, first: u64, count: u64) -> nx.pack.TokenIndexBlock {
     let from = start

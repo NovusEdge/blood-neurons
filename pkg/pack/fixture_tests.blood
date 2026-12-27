@@ -145,7 +145,7 @@ test "the writer reproduces the uncompressed reference pack" {
             enums: m.enums.clone(),
             vocab_local_count: m.vocab_local_count,
             vocab_block: m.vocab_block,
-            index_block: m.index_block,
+            index_firsts: m.index_firsts.clone(),
             sources: m.sources.clone(),
             notices: m.notices.clone(),
         })?
@@ -157,9 +157,9 @@ test "the writer reproduces the uncompressed reference pack" {
 
 test "a newer pack is reported as too new" {
     provide { std.sys.Host } {
-        let bytes = pack_file("bad/min_reader_2", "manifest.json")?
+        let bytes = pack_file("bad/min_reader_3", "manifest.json")?
         match try parse_manifest(bytes) {
-            .Err(.TooNew { min_reader }) => assert min_reader == 2u32,
+            .Err(.TooNew { min_reader }) => assert min_reader == 3u32,
             _ => assert false,
         }
     }

@@ -13,11 +13,11 @@ fn State.connect_recorded(mut s: State, url: str) {
         if s.pending.get_view(id) is .Some(.Recording) { let _ = s.pending.remove(id) }
     }
     s.request_whole(url, Purpose.Recording)
-    s.rev += 1u64
+    s.touch_scene()
 }
 
 fn State.on_recording(mut s: State, move reply: Reply) {
-    s.rev += 1u64
+    s.touch_scene()
     if reply.status != .Ok {
         s.engine = EngineState.Failed { message: "the recording could not be read" }
         return
@@ -70,7 +70,7 @@ fn State.run_recorded_read(mut s: State) -> Outcome {
     match result {
         .Ok(top) => {
             s.highlight = peak_per_neuron(top)
-            s.rev += 1u64
+            s.touch_scene()
             Outcome.Done
         }
         .Err(.NotRecorded) => rejected("the recording has no further answer for this read"),

@@ -76,7 +76,9 @@ pub fn map_rect(s: nx.app.State, u: UiState, vw: f32, vh: f32) -> ui.Rect {
     ui.Rect { x: 0.0, y: TOPBAR_H, w: std.f32.max(vw - panel, 1.0), h: std.f32.max(vh - TOPBAR_H, 1.0) }
 }
 
-/// The only place UI input becomes commands.
+/// The only place UI input becomes commands, with two exceptions, so that replaying pointer
+/// positions alone does not reproduce a session: the hosts turn a pick against the rendered frame
+/// into `Hover` (`nx.app.hover_at`), and the web's `nx_command` export applies JSON from the page.
 pub fn to_commands(s: nx.app.State, u: UiState, m: ViewMsg) -> Vec<nx.app.Command> {
     let out: Vec<nx.app.Command> = Vec.new()
     match m {
