@@ -7,7 +7,7 @@ if daytona info "$name" >/dev/null 2>&1; then
   daytona start "$name"
 else
   daytona volume list | grep -q nx-data || daytona volume create nx-data
-  daytona create --name "$name" -f sandbox/Dockerfile -c sandbox/wgpu-cc \
+  daytona create --name "$name" -f sandbox/Dockerfile -c sandbox/wgpu-cc -c sandbox/toolchain.sh \
     --cpu 4 --memory 8 --disk 10 --auto-stop 30 -v nx-data:/data
 fi
 # Lookup by name can answer "not found" for a while after a delete and re-create.
