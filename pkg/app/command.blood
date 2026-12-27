@@ -142,7 +142,7 @@ fn State.set_hover(mut s: State, id: Option<u32>) -> Outcome {
     }
     if s.hover != id {
         s.hover = id
-        s.touch_scene()
+        s.touch_focus()
         s.want_focused()
     }
     Outcome.Done
@@ -153,7 +153,7 @@ fn State.set_selected(mut s: State, id: Option<u32>) -> Outcome {
     if id is .Some(n) {
         if s.refuse_neuron(n) is .Some(why) { return rejected(why) }
     }
-    if s.selected != id { s.touch_scene() }
+    if s.selected != id { s.touch_focus() }
     s.selected = id
     s.want_focused()
     Outcome.Done

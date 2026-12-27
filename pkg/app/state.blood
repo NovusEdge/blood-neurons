@@ -64,6 +64,8 @@ pub struct State {
     rev: u64,
     /// Moves only with what `build_scene` reads: the camera and the frame size are not in the scene.
     scene_rev: u64,
+    /// Moves with what the scene patches in place: hover, selection, links and drawing settings.
+    focus_rev: u64,
     log: Vec<str>,
 }
 
@@ -110,6 +112,7 @@ pub fn State.new(target: Target) -> State {
         cache: CacheIndex.new(WEB_CACHE_CAP),
         rev: 0u64,
         scene_rev: 0u64,
+        focus_rev: 0u64,
         log: Vec.new(),
     }
 }
@@ -117,6 +120,11 @@ pub fn State.new(target: Target) -> State {
 fn State.touch_scene(mut s: State) {
     s.rev += 1u64
     s.scene_rev += 1u64
+}
+
+fn State.touch_focus(mut s: State) {
+    s.rev += 1u64
+    s.focus_rev += 1u64
 }
 
 pub fn State.ready(s: State) -> bool {

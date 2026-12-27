@@ -14,19 +14,38 @@ pub fn Frame.screen_of(f: Frame, i: u64) -> Option<(f32, f32, f32)> {
 /// points of the last `render`.
 pub fn pick(f: Frame, pts: Points, x: f32, y: f32, radius_px: f32) -> Option<u32> {
     if f.disc_at(x, y) is .Some(i) { return .Some(i) }
-    let best: Option<u32> = .None
-    let best_distance = radius_px * radius_px
-    let best_depth = std.f32.INFINITY
+    let near = Nearest { x, y, best: .None, distance: radius_px * radius_px, depth: std.f32.INFINITY }
     for i in 0..std.num.min(pts.pos.len(), f.projected) {
-        let .Some(s) = f.screen_of(i) else { continue }
-        let dx = s.0 - x
-        let dy = s.1 - y
-        let distance = dx * dx + dy * dy
-        if distance < best_distance || (distance == best_distance && s.2 < best_depth) {
-            best = .Some(i.to_u32())
-            best_distance = distance
-            best_depth = s.2
+        if f.screen_of(i) is .Some(s) { near.offer(i, s) }
+    }
+    // The points an image stands for were not projected, so those under the pointer are now.
+    for g in 0..std.num.min(pts.groups.len(), f.plan.len()) {
+        if f.projected == 0u64 || f.plan[g] != AS_IMAGE { continue }
+        let place = f.places[g]
+        if x < place.left - radius_px || x > place.right + radius_px { continue }
+        if y < place.top - radius_px || y > place.bottom + radius_px { continue }
+        for i in pts.groups[g].start..pts.groups[g].end {
+            if pts.size[i] != 0u8 { continue }
+            if screen_at(f.view, pts.pos[i]) is .Some(s) { near.offer(i, s) }
         }
     }
-    best
+    near.best
+}
+
+struct Nearest { x: f32, y: f32, best: Option<u32>, distance: f32, depth: f32 }
+
+// Equal distances go to the nearer depth, then the lower index, whatever order they come in.
+fn Nearest.offer(mut n: Nearest, i: u64, at: (f32, f32, f32)) {
+    let dx = at.0 - n.x
+    let dy = at.1 - n.y
+    let distance = dx * dx + dy * dy
+    if !(distance <= n.distance) { return }
+    let index = i.to_u32()
+    if distance == n.distance {
+        if at.2 > n.depth { return }
+        if at.2 == n.depth && n.best is .Some(held) && held < index { return }
+    }
+    n.best = .Some(index)
+    n.distance = distance
+    n.depth = at.2
 }

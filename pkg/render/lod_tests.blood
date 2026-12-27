@@ -1,0 +1,137 @@
+namespace nx.render
+
+const SIDE: u64 = 96u64
+const WIDE: f32 = 4.2
+
+// `count` sheets of SIDE x SIDE points at x = 0, 1.9, 3.8, ..., coloured unevenly, as `bake` takes
+// them.
+fn sheets(count: u64) -> (Points, Vec<(u64, u64)>) {
+    let p = Points { look: Look { radius: 0.022 } }
+    let ranges: Vec<(u64, u64)> = []
+    for s in 0..count {
+        let start = p.pos.len()
+        for i in 0..SIDE * SIDE {
+            let y = ((i / SIDE).to_f32() + 0.5) * WIDE / SIDE.to_f32() - 0.5 * WIDE
+            let z = ((i % SIDE).to_f32() + 0.5) * WIDE / SIDE.to_f32() - 0.5 * WIDE
+            let bright = ((i * 37u64 + i / SIDE * 11u64) % 160u64).to_u8()
+            p.push(Vec3 { x: s.to_f32() * 1.9, y, z }, Rgb { r: 70u8 + bright, g: 116u8, b: 204u8 }, 0u8)
+        }
+        ranges.push((start, p.pos.len()))
+    }
+    (p, ranges)
+}
+
+// Faces the sheets from -x, `distance` from the first.
+fn facing(distance: f32) -> Camera {
+    Camera { target: Vec3 { x: 0.0, y: 0.0, z: 0.0 }, distance, yaw: -1.5707964, pitch: 0.0 }
+}
+
+// The distance at which the sheets' points are `spacing` pixels apart on a 360 line frame.
+fn distance_for(spacing: f32) -> f32 {
+    View.new(facing(1.0), 640u32, 360u32).focal * WIDE / SIDE.to_f32() / spacing
+}
+
+fn mean(f: Frame) -> (f32, f32, f32) {
+    let r = 0u64
+    let g = 0u64
+    let b = 0u64
+    for i in 0..f.rgba.len() / 4u64 {
+        r += f.rgba[i * 4u64].to_u64()
+        g += f.rgba[i * 4u64 + 1u64].to_u64()
+        b += f.rgba[i * 4u64 + 2u64].to_u64()
+    }
+    let n = (f.rgba.len() / 4u64).to_f32()
+    (r.to_f32() / n, g.to_f32() / n, b.to_f32() / n)
+}
+
+test "a camera trembling at the switch distance changes the block at most once" {
+    let (p, ranges) = sheets(1u64)
+    p.bake(ranges.view_of())
+    let f = Frame.new()
+    let _ = f.resize(640u32, 360u32)
+    // Starts as points, then steps to either side of each threshold in turn.
+    for start in [1.6f32, 1.2f32] {
+        render(mut f, facing(distance_for(start)), p, [])
+        let changes = 0u64
+        let before = f.image_blocks()
+        for step in 0..12u64 {
+            let edge = if start > 1.5 { LOD_ON } else { LOD_OFF }
+            let spacing = if step % 2u64 == 0u64 { edge - 0.05 } else { edge + 0.05 }
+            render(mut f, facing(distance_for(spacing)), p, [])
+            if f.image_blocks() != before { changes += 1u64 }
+            before = f.image_blocks()
+        }
+        assert changes <= 1u64
+    }
+}
+
+// The switch must not show: at the distance it happens, and far past it, the image has to carry
+// as much light of each colour as the points did.
+test "a block drawn as an image keeps the mean colour of its points" {
+    for spacing in [1.35f32, 0.7f32, 0.5f32] {
+        let (points, ranges) = sheets(3u64)
+        let images = Points { look: points.look }
+        for i in 0..points.pos.len() { images.push(points.pos[i], points.color[i], points.size[i]) }
+        images.bake(ranges.view_of())
+        let a = Frame.new()
+        let _ = a.resize(640u32, 360u32)
+        let b = Frame.new()
+        let _ = b.resize(640u32, 360u32)
+        render(mut a, facing(distance_for(spacing)), points, [])
+        render(mut b, facing(distance_for(spacing)), images, [])
+        assert b.image_blocks() == 3u64
+        let (ar, ag, ab) = mean(a)
+        let (br, bg, bb) = mean(b)
+        assert ab > 1.0
+        for pair in [(ar, br), (ag, bg), (ab, bb)] {
+            assert std.f32.abs(pair.0 - pair.1) <= 0.08 * pair.0
+        }
+        // The quads are cut into the same bands as the points.
+        let one = Frame.new()
+        let _ = one.resize(640u32, 360u32)
+        render_bands(mut one, facing(distance_for(spacing)), images, [], 1u32)
+        assert one.rgba == b.rgba
+    }
+}
+
+test "no more points than the cap are drawn, and the nearest block keeps them" {
+    let (p, ranges) = sheets(5u64)
+    p.look = Look { radius: 0.022, max_points: (2u64 * SIDE * SIDE + 10u64).to_u32() }
+    p.bake(ranges.view_of())
+    let f = Frame.new()
+    let _ = f.resize(640u32, 360u32)
+    // Near enough that all five would be points.
+    render(mut f, facing(distance_for(5.0)), p, [])
+    let drawn = 0u64
+    for i in 0..p.pos.len() {
+        if f.screen_of(i).is_some() { drawn += 1u64 }
+    }
+    assert f.image_blocks() == 3u64
+    assert drawn > 0u64 && drawn <= p.look.max_points.to_u64()
+    for i in 2u64 * SIDE * SIDE..p.pos.len() { assert f.screen_of(i).is_none() }
+}
+
+test "picking on an image finds the neuron the points would have" {
+    let (points, ranges) = sheets(2u64)
+    let images = Points { look: points.look }
+    for i in 0..points.pos.len() { images.push(points.pos[i], points.color[i], points.size[i]) }
+    images.bake(ranges.view_of())
+    // Turned, so that the two sheets sit at different places.
+    let cam = Camera { yaw: -1.2, pitch: 0.2, ..facing(distance_for(0.8)) }
+    let a = Frame.new()
+    let _ = a.resize(640u32, 360u32)
+    let b = Frame.new()
+    let _ = b.resize(640u32, 360u32)
+    render(mut a, cam, points, [])
+    render(mut b, cam, images, [])
+    assert b.image_blocks() == 2u64
+    let found = 0u64
+    for at in 0..120u64 {
+        let x = 200.0 + (at % 12u64).to_f32() * 20.3
+        let y = 100.0 + (at / 12u64).to_f32() * 17.7
+        let expected = pick(a, points, x, y, 8.0)
+        assert pick(b, images, x, y, 8.0) == expected
+        if expected.is_some() { found += 1u64 }
+    }
+    assert found > 20u64
+}

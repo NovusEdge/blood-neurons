@@ -37,6 +37,13 @@ priv fn draw_settings(s: nx.app.State, max_h: f32, mut v: ui.View<ViewMsg>) {
                 set_look(nx.app.LookSettings { style: .Flat, ..look }))
         })
 
+        v.label("Max points: ${look.max_points / 1000u32}k")
+        draw_slider(mut v, "max_points", look.max_points.to_f32(), nx.app.MAX_POINTS_LEAST.to_f32(),
+            nx.app.MAX_POINTS_MOST.to_f32(), 10000.0,
+            |x: f32| -> ViewMsg { set_look(nx.app.LookSettings { max_points: std.f32.round(x).to_u32(), ..look }) })
+        v.button_styled("lod", "Far layers as images", if look.lod { active } else { ui.StyleId.none() },
+            set_look(nx.app.LookSettings { lod: !look.lod, ..look }))
+
         v.button("reset_look", "Reset to defaults", .Cmd { c: nx.app.Command.ResetLook })
 
         // The credits NOTICE asks to be shown; the licence texts are in that file.
