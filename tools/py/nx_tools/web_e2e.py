@@ -125,7 +125,11 @@ def check_settings(page, check):
     page.mouse.move(900, 10)
     page.wait_for_timeout(300)
     page.screenshot(path=OUT / "e2e-spheres.png")
-    settings = page.get_by_role("button", name="Settings", exact=True)
+    # From home a real pack's spheres stay at the minimum pixel size whatever the slider says, so
+    # the size only shows up close.
+    check(page.evaluate("() => window.__nxCommand({FlyToNeuron: {id: 0}})"), "FlyToNeuron refused")
+    page.wait_for_timeout(2000)
+    settings =page.get_by_role("button", name="Settings", exact=True)
     slot = page.evaluate(SLOT)
     click(page, settings)
     page.get_by_role("button", name="Sphere", exact=True).wait_for(state="attached", timeout=5000)
@@ -146,10 +150,17 @@ def check_settings(page, check):
     page.mouse.up()
     page.wait_for_timeout(300)
     page.screenshot(path=OUT / "e2e-settings.png")
+    # Back out before the next part: a drag off the rail still moves the hover, which up close
+    # redraws a neuron's links.
+    check(page.evaluate("() => window.__nxCommand({Home: {}})"), "Home refused")
+    page.wait_for_timeout(2000)
 
     rail = page.get_by_role("button", name="Orbit", exact=True).bounding_box()
     # The flyout's "Style" heading, and the rail's first button.
     for x0, y0 in [(left + 72, style["y"] - 18), (rail["x"] + 16, rail["y"] + 16)]:
+        # A drag off the rail tells the map where the pointer is. Starting with no neuron hovered,
+        # that changes nothing on screen.
+        page.mouse.move(1270, 60)
         page.mouse.move(x0, y0)
         page.wait_for_timeout(300)
         before = page.evaluate(PIXELS)
