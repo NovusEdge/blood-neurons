@@ -268,19 +268,9 @@ fn bench_take(a: Args) -> nx.app.Take needs { std.sys.Fs } fails { HostError } {
     fail HostError { why: "no flythrough.json here; pass --take FILE" }
 }
 
-/// Which kind of view the take's last flight led to. Frame cost depends mostly on this.
-fn band_after(band: u64, c: nx.app.Command) -> u64 {
-    match c {
-        .Home => 0u64,
-        .FlyToLayer { .. } => 1u64,
-        .FlyToNeuron { .. } => 2u64,
-        _ => band,
-    }
-}
-
-fn print_bands(t: Times, band: Vec<u64>) needs { std.sys.Stdio } {
+fn print_bands(t: Times, band: Vec<u32>) needs { std.sys.Stdio } {
     let names = ["home", "mid ", "near"]
-    for b in 0u64..3u64 {
+    for b in 0u32..3u32 {
         let splat: Vec<u64> = Vec.new()
         let whole: Vec<u64> = Vec.new()
         for i in 0u64..band.len() {
@@ -288,6 +278,7 @@ fn print_bands(t: Times, band: Vec<u64>) needs { std.sys.Stdio } {
             splat.push(t.splat[i])
             whole.push(t.whole[i])
         }
+        let b = b.to_u64()
         print_phase("band ${names[b]} splat  ", splat)
         print_phase("band ${names[b]} frame  ", whole)
     }
@@ -317,34 +308,19 @@ fn run_bench(a: Args, frames: u64) -> u8 needs { std.tasks.Tasks, ui.WindowHost,
     if !next_turn(mut r, mut h, mut view_ns) { fail HostError { why: "could not open a window" } }
 
     let screen = new_screen()
-    let cursor = 0u64
-    let band = 0u64
-    let bands: Vec<u64> = Vec.new()
+    let at = nx.app.BenchCursor {}
+    let bands: Vec<u32> = Vec.new()
     let fewest = std.u64.MAX
     let most = 0u64
     for i in 0u64..frames {
         let n = (i % std.num.max(take.frames, 1u32).to_u64()).to_u32()
-        if n == 0u32 {
-            cursor = 0u64
-            band = 0u64
-        }
-        while cursor < take.steps.len() && take.steps[cursor].0 <= n {
-            match take.steps[cursor].1.clone() {
-                // The pack stays loaded and the window keeps its size.
-                .OpenPack { .. } | .Resize { .. } => {},
-                c => {
-                    band = band_after(band, c)
-                    let _ = nx.app.apply(mut h.s, move c)
-                },
-            }
-            cursor += 1u64
-        }
+        nx.app.bench_step(mut h.s, take, n, mut at)
         settle(mut h.s)
         let _ = nx.app.update(mut h.s, .Tick)
 
         let start = std.perf.now_ns()
         if !screen.refresh(mut r, mut h, true) { break }
-        bands.push(band)
+        bands.push(at.band)
         r.invalidate(ui.app.MAIN)
         view_ns = 0u64
         let before = std.perf.now_ns()

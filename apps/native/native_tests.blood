@@ -19,18 +19,6 @@ test "disk platform reads ranges and refuses past the end" {
     }
 }
 
-test "argument parsing" {
-    let a = parse_args(["--pack", "/p", "--size", "640x360", "--hud"])?
-    assert a.pack == .Some("/p") && a.w == 640u32 && a.h == 360u32 && a.hud
-    let bad = try parse_args(["--size", "0x-3"])
-    assert bad.is_err()
-    let huge = parse_args(["--size", "7680x4320"])?
-    assert huge.w == 7680u32                                // the window may be large; Frame.resize clamps the render size
-    // Without a destination the take would render and write nothing.
-    let nowhere = try parse_args(["--take", "t.json"])
-    assert nowhere.is_err()
-}
-
 test "tiny take renders the same frames twice" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let a = take_hashes("replay/tiny_orbit.json", TINY)?

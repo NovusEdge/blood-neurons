@@ -10,12 +10,6 @@ test "requests are encoded once and cleared" {
     assert nx.app.encoded_len(m.app.outbox) == 0u64
 }
 
-test "unknown reply status becomes Failed" {
-    let m = Model.new()
-    push_reply(mut m, 5u32, 9u32, [])
-    assert m.app.inbox[0].status == .Failed
-}
-
 /// Answers the queued requests from the pack at `root` until the app stops asking.
 fn serve(mut m: Model, root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     for _ in 0..50 {

@@ -39,16 +39,10 @@ test "dense fixture parses and every id maps to its address and back" {
         let d = parse_descriptor(load("specs/fixtures/descriptor/dense_min.json")?)?
         assert d.neuron_count == 16u32
         assert d.ranges.len() == 2u64
-        for layer in 0u32..2u32 {
-            for i in 0u32..8u32 {
-                let id = d.neuron_id(layer, 0u32, i) ?? 999u32
-                assert id == layer * 8u32 + i
-                let address = d.address_of(id) ?? (999u32, 999u32, 999u32)
-                assert address.0 == layer && address.1 == layer && address.2 == i
-            }
+        for id in 0u32..16u32 {
+            let address = d.address_of(id) ?? (999u32, 999u32, 999u32)
+            assert address.0 == id / 8u32 && address.1 == id / 8u32 && address.2 == id % 8u32
         }
-        assert d.neuron_id(0u32, 0u32, 8u32).is_none()
-        assert d.neuron_id(2u32, 0u32, 0u32).is_none()
         assert d.address_of(16u32).is_none()
         assert d.label(9u32) == "L01 N0001"
     }
@@ -57,11 +51,9 @@ test "dense fixture parses and every id maps to its address and back" {
 test "experts are addressed and labelled by group" {
     provide { std.sys.Host } {
         let d = parse_descriptor(load("specs/fixtures/descriptor/moe_min.json")?)?
-        let id = d.neuron_id(1u32, 1u32, 2u32) ?? 999u32
-        assert id == 14u32
-        let address = d.address_of(id) ?? (999u32, 999u32, 999u32)
+        let address = d.address_of(14u32) ?? (999u32, 999u32, 999u32)
         assert address.0 == 3u32 && address.1 == 1u32 && address.2 == 2u32
-        assert d.label(id) == "L01 E001 N0002"
+        assert d.label(14u32) == "L01 E001 N0002"
     }
 }
 

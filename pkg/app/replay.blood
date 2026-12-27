@@ -56,6 +56,32 @@ fn parse_steps(v: std.json.Value, frames: u32) -> Vec<(u32, Command)> fails { Co
     steps
 }
 
+/// Where a benchmark is in its take. `band` is the view its last flight led to, which frame cost
+/// depends mostly on: 0 home, 1 a layer, 2 a neuron.
+pub struct BenchCursor { pub step: u64 = 0u64, pub band: u32 = 0u32 }
+
+/// Applies the commands a benchmark takes from frame `frame` of `t`, for the native and the web
+/// host alike. Call for frames in order; frame 0 starts the take over. OpenPack and Resize are
+/// skipped: the pack stays loaded and the window keeps its size.
+pub fn bench_step(mut s: State, t: Take, frame: u32, mut at: BenchCursor) {
+    if frame == 0u32 {
+        at.step = 0u64
+        at.band = 0u32
+    }
+    while at.step < t.steps.len() && t.steps[at.step].0 <= frame {
+        let command = t.steps[at.step].1.clone()
+        at.step += 1u64
+        match command {
+            .OpenPack { .. } | .Resize { .. } => continue,
+            .Home => at.band = 0u32,
+            .FlyToLayer { .. } => at.band = 1u32,
+            .FlyToNeuron { .. } => at.band = 2u32,
+            _ => {},
+        }
+        let _ = apply(mut s, move command)
+    }
+}
+
 /// Advances one fixed step: applies the commands for `frame`, settles I/O with `serve`, then one
 /// Tick. `cursor` is the next step to apply; start it at 0 and call for frames in order.
 ///

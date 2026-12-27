@@ -190,6 +190,20 @@ pub fn nx_redraw(handle: u64) -> bool {
     true
 }
 
+@export("nx_bench_load")
+pub fn nx_bench_load(handle: u64, json: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    load_bench(mut s.model, json)
+}
+
+@export("nx_bench_step")
+pub fn nx_bench_step(handle: u64, frame: u32) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    step_bench(mut s.model, frame)
+}
+
 @export("nx_command")
 pub fn nx_command(handle: u64, json: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }

@@ -24,6 +24,9 @@ pub struct Model {
     /// Device pixels per CSS pixel. Pointer positions are CSS pixels.
     dpr: f32,
     tick_ns: u64,
+    /// The take `?bench` plays, and where it is in it.
+    bench: Option<nx.app.Take>,
+    bench_at: nx.app.BenchCursor,
 }
 
 pub fn Model.new() -> Model {
@@ -38,7 +41,27 @@ pub fn Model.new() -> Model {
         slot_h: 0u32,
         dpr: 1.0,
         tick_ns: 0u64,
+        bench: .None,
+        bench_at: nx.app.BenchCursor {},
     }
+}
+
+/// Returns the take's frame count, 0 when it cannot be read.
+pub fn load_bench(mut m: Model, json: [u8]) -> u32 {
+    match try nx.app.parse_take(json) {
+        .Ok(take) => {
+            let frames = take.frames
+            m.bench = .Some(move take)
+            frames
+        }
+        .Err(_) => 0u32,
+    }
+}
+
+/// Applies the loaded take's commands for `frame` and returns the band they lead to.
+pub fn step_bench(mut m: Model, frame: u32) -> u32 {
+    if m.bench is .Some(take) { nx.app.bench_step(mut m.app, take, frame, mut m.bench_at) }
+    m.bench_at.band
 }
 
 pub fn draw(m: Model, mut v: ui.View<nx.view.ViewMsg>) {
