@@ -210,7 +210,7 @@ pub fn nx_hud(handle: u64) -> bool {
 pub fn nx_busy(handle: u64) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
-    s.model.app.cam_goal.is_some()
+    busy(s.model)
 }
 
 /// `dpr` is device pixels per CSS pixel, for mapping the pointer into the frame.

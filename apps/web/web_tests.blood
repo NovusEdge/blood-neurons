@@ -16,6 +16,62 @@ test "unknown reply status becomes Failed" {
     assert m.app.inbox[0].status == .Failed
 }
 
+/// Answers the queued requests from the pack at `root` until the app stops asking.
+fn serve(mut m: Model, root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for _ in 0..50 {
+        if m.app.outbox.is_empty() { return }
+        for r in std.mem.take(mut m.app.outbox) {
+            match r {
+                .Read { id, url, offset, length } => {
+                    let all = std.sys.Fs.read(url.replace(m.app.pack_url, root))?
+                    let data = if length == 0u64 { all } else { all.slice(offset, offset + length) }
+                    push_reply(mut m, id, 0u32, data)
+                }
+                .CacheGet { id, .. } => push_reply(mut m, id, 1u32, [])
+                .CacheList { id } | .CachePut { id, .. } | .CacheDelete { id, .. } => push_reply(mut m, id, 0u32, [])
+            }
+        }
+        let _ = advance(mut m, 0u64)
+    }
+}
+
+/// The neuron a fresh pick finds at frame pixel (`x`, `y`) of the map now drawn.
+fn neuron_at(m: Model, x: f32, y: f32) -> Option<u32> {
+    let .Some(i) = nx.render.pick(m.frame, m.scene.pts, x, y, 8.0) else { return .None }
+    m.scene.neuron_at(i)
+}
+
+test "after a wheel zoom a click selects the neuron under the pointer now" {
+    provide { std.sys.Host } {
+        let m = Model.new()
+        let _ = nx.app.apply(mut m.app, .OpenPack { url: "pack://t" })
+        serve(mut m, "specs/fixtures/pack/tiny_none")?
+        let _ = render_if_needed(mut m, 640u32, 360u32)
+        // The point farthest from the centre, which a zoom toward the target moves the most.
+        let x = 320.0f32
+        let y = 180.0f32
+        for i in 0..m.scene.pts.pos.len() {
+            let .Some((px, py, _)) = m.frame.screen_of(i) else { continue }
+            if std.f32.abs(px - 320.0) > std.f32.abs(x - 320.0) {
+                x = px
+                y = py
+            }
+        }
+        handle(mut m, .Pointer { x, y })
+        let before = m.app.hover
+        assert before.is_some()
+
+        handle(mut m, .Wheel { dy: -600.0 })
+        let _ = render_if_needed(mut m, 640u32, 360u32)
+        let now = neuron_at(m, x, y)
+        // Or a hover left from before the zoom would pass.
+        assert now != before
+        assert busy(m)
+        handle(mut m, .Click)
+        assert m.app.selected == now
+    }
+}
+
 test "render clamps absurd sizes" {
     let m = Model.new()
     assert render_if_needed(mut m, 0u32, 0u32) == 1u32

@@ -64,23 +64,26 @@ pub struct TokenIndexBlock {
 }
 
 /// The neurons of one (layer, group), which are one map chunk.
-@derive(Copy)
-struct Block { layer: u32, group: u32, id_base: u32, count: u32 }
+pub struct MapBlock { pub layer: u32, pub group: u32, pub id_base: u32, pub count: u32, pub key: str }
 
-fn blocks_of(d: nx.formats.Descriptor) -> Vec<Block> {
-    let out: Vec<Block> = Vec.new()
+/// One entry per (layer, group) in id order. A map chunk's block index counts these.
+pub fn map_blocks(d: nx.formats.Descriptor) -> Vec<MapBlock> {
+    let has_experts = false
+    for i in 0..d.layer_specs.len() {
+        if d.layer_specs[i].experts > 0u32 { has_experts = true }
+    }
+    let out: Vec<MapBlock> = Vec.new()
     for i in 0..d.ranges.len() {
+        let layer = d.ranges[i].layer
+        let group = d.ranges[i].group
         let n = out.len()
-        if n > 0u64 && out[n - 1u64].layer == d.ranges[i].layer && out[n - 1u64].group == d.ranges[i].group {
+        if n > 0u64 && out[n - 1u64].layer == layer && out[n - 1u64].group == group {
             out[n - 1u64].count += d.ranges[i].count
-        } else {
-            out.push(Block {
-                layer: d.ranges[i].layer,
-                group: d.ranges[i].group,
-                id_base: d.ranges[i].id_base,
-                count: d.ranges[i].count,
-            })
+            continue
         }
+        let l = zero_pad(layer.to_u64(), 2u64)
+        let key = if has_experts { "L${l}G${zero_pad(group.to_u64(), 3u64)}" } else { "L$l" }
+        out.push(MapBlock { layer, group, id_base: d.ranges[i].id_base, count: d.ranges[i].count, key })
     }
     out
 }
@@ -131,7 +134,7 @@ fn require_offsets(name: str, offsets: [u32], total: u64) fails { PackError } {
 
 pub fn Overview.from_chunk(c: Chunk, m: Manifest) -> Overview fails { PackError } {
     require_kind(c, OVERVIEW)?
-    let block_count = blocks_of(m.descriptor).len()
+    let block_count = map_blocks(m.descriptor).len()
     require(c, "r_supported", .U32, block_count)?
     require(c, "r_bright", .U8, block_count)?
     let cells = column_len(c, "lod_range", .U32)?
@@ -174,7 +177,7 @@ pub fn Overview.to_columns(o: Overview) -> Vec<Column> {
 
 pub fn MapLayer.from_chunk(c: Chunk, m: Manifest, block: u32) -> MapLayer fails { PackError } {
     require_kind(c, MAP_LAYER)?
-    let blocks = blocks_of(m.descriptor)
+    let blocks = map_blocks(m.descriptor)
     if block.to_u64() >= blocks.len() { fail PackError.Manifest { why: "no block $block in the descriptor" } }
     let id_base = blocks[block.to_u64()].id_base
     let count = blocks[block.to_u64()].count

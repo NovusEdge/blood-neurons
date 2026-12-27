@@ -2,7 +2,10 @@ namespace nx.packer
 
 pub struct PackReport { pub tiers: Vec<(str, u64)>, pub chunks: u64, pub segments: u64, pub local_vocab: u32 }
 
-const USAGE: str = "usage: nx-packer <dataset-dir> <pack-dir> [--codec zstd|none] [--seg-limit BYTES] [--vocab-block N] [--index-block N] [--detail-neurons N] [--dataset-repo NAME --dataset-revision REV] [--notice FILE]..."
+/// The raw size a token index block is closed at, which bounds what one searched token downloads.
+const INDEX_BYTES: u32 = 524_288u32
+
+const USAGE: str = "usage: nx-packer <dataset-dir> <pack-dir> [--codec zstd|none] [--seg-limit BYTES] [--vocab-block N] [--index-bytes N] [--detail-neurons N] [--dataset-repo NAME --dataset-revision REV] [--notice FILE]..."
 
 /// What the passes over the lens and stats shards leave behind for the whole model.
 struct Model {
@@ -272,12 +275,6 @@ fn padded(n: u64, width: u64) -> str {
     "${"0".repeat(width - digits.len())}$digits"
 }
 
-fn map_key(block: Block, moe: bool) -> str {
-    let layer = padded(block.layer.to_u64(), 2u64)
-    if !moe { return "L$layer" }
-    "L${layer}G${padded(block.group.to_u64(), 3u64)}"
-}
-
 /// One line per source, the licence texts the importer copied into the dataset, then `extra`.
 fn notices_of(d: Dataset, extra: [str]) -> Vec<str> needs { std.sys.Fs } fails { PackerError } {
     let out: Vec<str> = Vec.new()
@@ -332,21 +329,17 @@ pub fn pack_dataset(
     zstd: bool,
     seg_limit: u64,
     vocab_block: u32 = 8192u32,
-    index_block: u32 = 4096u32,
+    index_bytes: u32 = INDEX_BYTES,
     detail_neurons: u32 = 0u32,
     dataset: Option<(str, str)> = .None,
     notice_files: Vec<str> = Vec.new(),
 ) -> PackReport needs { std.sys.Fs } fails { PackerError } {
-    if vocab_block == 0u32 || index_block == 0u32 { fail PackerError.Pack { why: "block sizes must be positive" } }
+    if vocab_block == 0u32 || index_bytes == 0u32 { fail PackerError.Pack { why: "block sizes must be positive" } }
     if seg_limit > nx.pack.SEGMENT_LIMIT { fail PackerError.Pack { why: "seg-limit is above the format's limit" } }
     let d = open_dataset(src)?
     let blocks = blocks_of(d.descriptor)
     let model = read_model(d, blocks)?
-    let moe = for i in 0..d.descriptor.layer_specs.len() {
-        if d.descriptor.layer_specs[i].experts > 0u32 { break true }
-    } else {
-        false
-    }
+    let map_blocks = nx.pack.map_blocks(d.descriptor)
     let stat_names = model.stats.clone()
     let w = nx.pack.PackWriter.new(seg_limit)
     let tiers: Vec<(str, u64)> = Vec.new()
@@ -376,7 +369,7 @@ pub fn pack_dataset(
         add_postings(mut postings, lens, model.vocab)
         let rows = BlockRows { lens, links, stats }
         let layer = build_map_layer(block, b.to_u32(), rows, model.neurons, model.vocab, model.default_lens, d.descriptor)
-        add_chunk(mut w, "map", "map_layer", map_key(block, moe), 2u16, layer.to_columns(), zstd, mut tiers)?
+        add_chunk(mut w, "map", "map_layer", map_blocks[b].key, 2u16, layer.to_columns(), zstd, mut tiers)?
         detail.add_block(block, rows, model.vocab, stat_ids)
     }
     failures.raise()?
@@ -394,14 +387,14 @@ pub fn pack_dataset(
         first += vocab_block.to_u64()
     }
     postings.sort_by { (a: Posting, b: Posting) -> std.Ordering => posting_order(a, b) }
+    let index_firsts = index_block_firsts(postings, local_count, index_bytes.to_u64())
     let at = 0u64
-    first = 0u64
-    while first < local_count {
-        let count = std.num.min<u64>(index_block.to_u64(), local_count - first)
-        let block = build_token_block(postings, at, first, count)
+    for i in 0..index_firsts.len() {
+        let start = index_firsts[i].to_u64()
+        let end = if i + 1u64 < index_firsts.len() { index_firsts[i + 1u64].to_u64() } else { local_count }
+        let block = build_token_block(postings, at, start, end - start)
         at += block.post_nid.len()
-        add_chunk(mut w, "detail", "token_index", "T${padded(first, 8u64)}", 5u16, block.to_columns(), zstd, mut tiers)?
-        first += index_block.to_u64()
+        add_chunk(mut w, "detail", "token_index", "T${padded(start, 8u64)}", 5u16, block.to_columns(), zstd, mut tiers)?
     }
 
     let chunks = w.chunks.len()
@@ -420,7 +413,7 @@ pub fn pack_dataset(
         enums: d.enums.clone(),
         vocab_local_count: local_count.to_u32(),
         vocab_block,
-        index_block,
+        index_firsts,
         sources: d.sources.clone(),
         notices: notices_of(d, notice_files)?,
     }
@@ -435,7 +428,7 @@ struct Options {
     zstd: bool,
     seg_limit: u64,
     vocab_block: u32,
-    index_block: u32,
+    index_bytes: u32,
     detail_neurons: u32,
     dataset_repo: str,
     dataset_revision: str,
@@ -457,7 +450,7 @@ fn parse_args(args: [str]) -> Options fails { BadArgs } {
         zstd: true,
         seg_limit: nx.pack.SEGMENT_LIMIT,
         vocab_block: 8192u32,
-        index_block: 4096u32,
+        index_bytes: INDEX_BYTES,
         detail_neurons: 0u32,
         dataset_repo: "",
         dataset_revision: "",
@@ -481,7 +474,7 @@ fn parse_args(args: [str]) -> Options fails { BadArgs } {
             }
             "--seg-limit" => o.seg_limit = number(flag, value, nx.pack.SEGMENT_LIMIT)?,
             "--vocab-block" => o.vocab_block = number(flag, value, 4_294_967_295u64)?.to_u32(),
-            "--index-block" => o.index_block = number(flag, value, 4_294_967_295u64)?.to_u32(),
+            "--index-bytes" => o.index_bytes =number(flag, value, 4_294_967_295u64)?.to_u32(),
             "--detail-neurons" => o.detail_neurons = number(flag, value, 4_294_967_295u64)?.to_u32(),
             "--dataset-repo" => o.dataset_repo = value,
             "--dataset-revision" => o.dataset_revision = value,
@@ -533,7 +526,7 @@ pub fn main() -> u8 {
                 options.zstd,
                 options.seg_limit,
                 options.vocab_block,
-                options.index_block,
+                options.index_bytes,
                 options.detail_neurons,
                 dataset,
                 options.notice_files.clone(),

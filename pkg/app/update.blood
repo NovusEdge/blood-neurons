@@ -38,7 +38,7 @@ fn State.step_camera(mut s: State) {
 
 fn is_near(a: nx.render.Camera, b: nx.render.Camera) -> bool {
     close(a.target.x, b.target.x) && close(a.target.y, b.target.y) && close(a.target.z, b.target.z)
-        && close(a.distance, b.distance) && close(a.yaw, b.yaw) && close(a.pitch, b.pitch)
+        && close(a.distance, b.distance) && close(nx.render.yaw_step(a.yaw, b.yaw), 0.0) && close(a.pitch, b.pitch)
         && close(a.fov_deg, b.fov_deg)
 }
 

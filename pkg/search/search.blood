@@ -73,28 +73,38 @@ fn compare_hits(a: Hit, b: Hit) -> std.Ordering {
     tier_order(a.tier).cmp(tier_order(b.tier)).then(a.rank.cmp(b.rank)).then(a.neuron.cmp(b.neuron))
 }
 
+/// The first local id of the index block holding `local`. `firsts` is the manifest's
+/// `index.firsts`, which starts at 0 whenever there is a token to hold.
+pub fn index_block_of(firsts: [u32], local: u32) -> u32 {
+    let after = std.slice.partition_point(firsts) { (f: u32) -> bool => f <= local }
+    firsts[after - 1u64]
+}
+
 /// One hit per neuron among the postings of `tokens`, best first. `rank` is the posting's
-/// position in its token's list. A token whose index block is not in `index` adds nothing.
-pub fn neuron_hits(index: [nx.pack.TokenIndexBlock], tokens: [TokenMatch]) -> Vec<Hit> {
+/// position in its token's list. `index` holds blocks by first local id; a token whose block is
+/// not there adds nothing.
+pub fn neuron_hits(
+    index: Map<u32, nx.pack.TokenIndexBlock>,
+    firsts: [u32],
+    tokens: [TokenMatch],
+) -> Vec<Hit> {
     let best: std.Map<u32, Hit> = std.Map.new()
     for t in 0..std.num.min<u64>(tokens.len(), MAX_TOKENS) {
-        for b in 0..index.len() {
-            let first = index[b].first
-            let count = index[b].post_off.len() - 1u64
-            if tokens[t].local < first || (tokens[t].local - first).to_u64() >= count { continue }
-            let k = (tokens[t].local - first).to_u64()
-            let start = index[b].post_off[k].to_u64()
-            for j in start..index[b].post_off[k + 1u64].to_u64() {
-                let hit = Hit {
-                    neuron: index[b].post_nid[j],
-                    tier: tokens[t].tier,
-                    lens: index[b].post_lens[j],
-                    pole: index[b].post_pole[j],
-                    rank: (j - start).to_u32(),
-                }
-                if best.get_cloned(hit.neuron) is .Some(kept) && compare_hits(kept, hit) != .Greater { continue }
-                best.insert(hit.neuron, hit)
+        let .Some(block) = index.get_view(index_block_of(firsts, tokens[t].local)) else { continue }
+        let count = block.post_off.len() - 1u64
+        if (tokens[t].local - block.first).to_u64() >= count { continue }
+        let k = (tokens[t].local - block.first).to_u64()
+        let start = block.post_off[k].to_u64()
+        for j in start..block.post_off[k + 1u64].to_u64() {
+            let hit = Hit {
+                neuron: block.post_nid[j],
+                tier: tokens[t].tier,
+                lens: block.post_lens[j],
+                pole: block.post_pole[j],
+                rank: (j - start).to_u32(),
             }
+            if best.get_cloned(hit.neuron) is .Some(kept) && compare_hits(kept, hit) != .Greater { continue }
+            best.insert(hit.neuron, hit)
         }
     }
     let out = best.values()
@@ -103,13 +113,12 @@ pub fn neuron_hits(index: [nx.pack.TokenIndexBlock], tokens: [TokenMatch]) -> Ve
     out
 }
 
-/// First local ids of the token index blocks that hold `tokens`, ascending. `block` is the
-/// manifest's `index.block`.
-pub fn index_blocks_needed(tokens: [TokenMatch], block: u32) -> Vec<u32> {
-    let firsts: std.Set<u32> = std.Set.new()
-    for t in 0..tokens.len() { firsts.insert(tokens[t].local / block * block) }
+/// First local ids of the token index blocks that hold `tokens`, ascending.
+pub fn index_blocks_needed(tokens: [TokenMatch], firsts: [u32]) -> Vec<u32> {
+    let needed: std.Set<u32> = std.Set.new()
+    for t in 0..tokens.len() { needed.insert(index_block_of(firsts, tokens[t].local)) }
     let out: Vec<u32> = Vec.new()
-    for first in firsts.items_view() { out.push(first) }
+    for first in needed.items_view() { out.push(first) }
     std.slice.sort(mut out)
     out
 }

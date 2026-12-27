@@ -14,6 +14,45 @@ test "scene has one point per loaded neuron" {
     }
 }
 
+// Nothing in the scene is in camera or screen space, so moving the view must not pay for it again.
+test "moving the camera marks the map changed and leaves the scene alone" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, TINY)?
+        let sc = Scene {}
+        build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+        let built = sc.built_rev
+        let rev = s.rev
+        let _ = apply(mut s, .Orbit { dyaw: 0.2, dpitch: 0.1 })
+        let _ = apply(mut s, .Zoom { factor: 0.5 })
+        let _ = apply(mut s, .Resize { w: 320u32, h: 200u32 })
+        let _ = apply(mut s, .Home)
+        let _ = update(mut s, .Tick)
+        assert s.rev > rev
+        build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+        assert sc.built_rev == built
+        let _ = apply(mut s, .Hover { id: .Some(3u32) })
+        build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+        assert sc.built_rev != built
+    }
+}
+
+// Each range must hold exactly its block's neurons for anything that culls by block.
+test "block ranges cover the block's own neurons" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, TINY)?
+        let sc = Scene {}
+        build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+        assert sc.block_points.len() == s.blocks.len()
+        for b in 0..s.blocks.len() {
+            let (start, end) = sc.block_points[b]
+            assert end - start == s.blocks[b].count.to_u64()
+            for i in start..end {
+                assert sc.ids[i] >= s.blocks[b].id_base && sc.ids[i] < s.blocks[b].id_base + s.blocks[b].count
+            }
+        }
+    }
+}
+
 test "rebuild is skipped when nothing changed" {
     provide { std.sys.Host } {
         let s = State.new(.Native)

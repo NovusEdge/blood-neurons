@@ -5,22 +5,25 @@ const PICK_RADIUS_PX: f32 = 8.0
 /// Weakest line or highlight intensity, so that a small weight stays visible.
 const MIN_INTENSITY: f32 = 0.25
 
-/// The points and lines the renderer draws for one `State.rev`.
+/// The points and lines the renderer draws for one `State.scene_rev`.
 pub struct Scene {
     pub pts: nx.render.Points = nx.render.Points {},
     pub lines: Vec<nx.render.Line> = [],
     /// The neuron behind each point, `u32.MAX` for a level-of-detail cell.
     pub ids: Vec<u32> = [],
+    /// Per map block, the [start, end) range of its neurons in `pts`, empty while it is not loaded.
+    pub block_points: Vec<(u64, u64)> = [],
     pub built_rev: u64 = u64.MAX,
 }
 
-/// Rebuilds `sc` when `s.rev` has moved, reusing its buffers.
+/// Rebuilds `sc` when `s.scene_rev` has moved, reusing its buffers.
 pub fn build_scene(mut sc: Scene, s: State, budget: u64) {
-    if s.rev == sc.built_rev { return }
-    sc.built_rev = s.rev
+    if s.scene_rev == sc.built_rev { return }
+    sc.built_rev = s.scene_rev
     sc.pts.clear()
     sc.lines.clear()
     sc.ids.clear()
+    sc.block_points.clear()
     sc.pts.look = s.render_look()
     let .Some(m) = s.manifest else { return }
     let scale = std.num.max(m.params.xy_scale, 1u32).to_f32()
@@ -71,6 +74,7 @@ fn add_neurons(mut sc: Scene, s: State, scale: f32, budget: u64) {
     for i in 0..s.highlight.len() { peak = std.f32.max(peak, std.f32.abs(s.highlight[i].1)) }
 
     for b in 0..s.blocks.len() {
+        let start = sc.pts.pos.len()
         if s.maps[b] is .Some(layer) {
             let block_layer = s.blocks[b].layer
             let base = s.blocks[b].id_base
@@ -96,6 +100,7 @@ fn add_neurons(mut sc: Scene, s: State, scale: f32, budget: u64) {
                 sc.ids.push(id)
             }
         }
+        sc.block_points.push((start, sc.pts.pos.len()))
     }
 }
 

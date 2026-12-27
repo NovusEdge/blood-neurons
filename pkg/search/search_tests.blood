@@ -42,6 +42,17 @@ fn sample_index() -> nx.pack.TokenIndexBlock {
     ])
 }
 
+fn hits_in(move blocks: Vec<nx.pack.TokenIndexBlock>, tokens: [TokenMatch]) -> Vec<Hit> {
+    let index: Map<u32, nx.pack.TokenIndexBlock> = Map.new()
+    let firsts: Vec<u32> = Vec.new()
+    for block in move blocks {
+        firsts.push(block.first)
+        index.insert(block.first, move block)
+    }
+    std.slice.sort(mut firsts)
+    neuron_hits(index, firsts, tokens)
+}
+
 fn locals(m: [TokenMatch]) -> Vec<u32> {
     let out: Vec<u32> = Vec.new()
     for i in 0..m.len() { out.push(m[i].local) }
@@ -123,7 +134,7 @@ test "regex metacharacters are literal" {
 }
 
 test "hits are ranked and deduplicated" {
-    let hits = neuron_hits([sample_index()], match_tokens([sample_vocab()], "cat"))
+    let hits = hits_in([sample_index()], match_tokens([sample_vocab()], "cat"))
     assert hits[0u64] == Hit { neuron: 5u32, tier: .Exact, lens: 0u8, pole: 1u8, rank: 0u32 }
     assert hits.len() == 2u64
 }
@@ -136,7 +147,7 @@ test "a neuron keeps its best tier and rank across tokens and blocks" {
         TokenMatch { local: 1u32, tier: .Prefix },
         TokenMatch { local: 2u32, tier: .Exact },
     ]
-    let hits = neuron_hits([second, first], tokens)
+    let hits = hits_in([second, first], tokens)
     let order: Vec<u32> = Vec.new()
     for i in 0..hits.len() { order.push(hits[i].neuron) }
     // Exact hits by rank, then prefix hits by rank and neuron id.
@@ -150,19 +161,21 @@ test "the hit cut keeps the best hits" {
     for n in 0..MAX_HITS { many.push((n.to_u32(), 0u8, 0u8)) }
     let index = index_of(0u32, [many, [(900_000u32, 0u8, 0u8)]])
     let tokens = [TokenMatch { local: 0u32, tier: .Prefix }, TokenMatch { local: 1u32, tier: .Exact }]
-    let hits = neuron_hits([index], tokens)
+    let hits = hits_in([index], tokens)
     assert hits.len() == MAX_HITS
     assert hits[0u64].neuron == 900_000u32
 }
 
+// Blocks hold unequal token counts, so a block is found by its first id and not by division.
 test "index blocks needed are the blocks of the matched tokens, once each" {
     let tokens = [
         TokenMatch { local: 17u32, tier: .Exact },
         TokenMatch { local: 0u32, tier: .Prefix },
         TokenMatch { local: 16u32, tier: .Prefix },
-        TokenMatch { local: 7u32, tier: .Substring },
+        TokenMatch { local: 2u32, tier: .Substring },
+        TokenMatch { local: 3u32, tier: .Substring },
     ]
-    assert index_blocks_needed(tokens, 8u32) == [0u32, 16u32]
+    assert index_blocks_needed(tokens, [0u32, 3u32, 16u32, 40u32]) == [0u32, 3u32, 16u32]
 }
 
 fn fixture(rel: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -198,7 +211,7 @@ test "hits on the tiny pack point at lens rows of a matched token" {
                 neurons.insert(details[d].lens_nid[r])
             }
         }
-        let hits = neuron_hits(index, tokens)
+        let hits = hits_in(move index, tokens)
         assert hits.len() > 0u64 && hits.len() == neurons.len()
         for i in 0..hits.len() {
             assert rows.contains("${hits[i].neuron}/${hits[i].lens}/${hits[i].pole}")

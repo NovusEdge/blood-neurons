@@ -1,6 +1,6 @@
 namespace nx.pack
 
-pub const READER_VERSION: u32 = 1u32
+pub const READER_VERSION: u32 = 2u32
 pub const SEGMENT_LIMIT: u64 = 25165824u64
 
 // Bounds K and M so that the column lengths n * 2 * K cannot overflow in from_chunk.
@@ -45,7 +45,8 @@ pub struct Manifest {
     pub enums: Vec<(str, Vec<str>)>,
     pub vocab_local_count: u32,
     pub vocab_block: u32,
-    pub index_block: u32,
+    /// First local id of each token index block, ascending from 0.
+    pub index_firsts: Vec<u32>,
     pub segments: Vec<SegmentEntry>,
     pub chunks: Vec<ChunkEntry>,
     pub sources: Vec<(str, str, str)>,
@@ -81,7 +82,7 @@ pub fn parse_manifest(b: [u8]) -> Manifest fails { PackError } {
         enums: parse_enums(member(doc, "enums")?)?,
         vocab_local_count: small(vocab, "local_count")?,
         vocab_block: positive(vocab, "block")?,
-        index_block: positive(member(doc, "index")?, "block")?,
+        index_firsts: parse_index_firsts(member(doc, "index")?, small(vocab, "local_count")?)?,
         segments,
         chunks,
         sources: parse_sources(array(doc, "sources")?)?,
@@ -142,6 +143,22 @@ fn strings(v: std.json.Value) -> Vec<str> fails { PackError } {
         let .Some(s) = element(v, i)?.as_str() else { fail PackError.Manifest { why: "array element is not a string" } }
         out.push(s)
     }
+    out
+}
+
+fn parse_index_firsts(index: std.json.Value, local_count: u32) -> Vec<u32> fails { PackError } {
+    let v = array(index, "firsts")?
+    let out: Vec<u32> = Vec.new()
+    for i in 0..v.len() {
+        let .Some(n) = element(v, i)?.as_u64() else { fail PackError.Manifest { why: "index.firsts holds a non-integer" } }
+        // A search binary searches these, so a start above 0 or a disorder would read the wrong block.
+        let in_order = if i == 0u64 { n == 0u64 } else { n > out[i - 1u64].to_u64() }
+        if !in_order || n >= local_count.to_u64() {
+            fail PackError.Manifest { why: "index.firsts must ascend from 0 and stay below vocab.local_count" }
+        }
+        out.push(n.to_u32())
+    }
+    if out.is_empty() && local_count > 0u32 { fail PackError.Manifest { why: "index.firsts is empty" } }
     out
 }
 

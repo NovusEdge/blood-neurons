@@ -64,6 +64,16 @@ test "lerp reaches both ends and is continuous" (seed: u64, mut t: std.Tape) {
     assert close(before.fov_deg, after.fov_deg, 0.01)
 }
 
+test "a flight turns the short way, whatever the number of orbits behind it" {
+    let turn = 2.0 * std.f32.PI
+    let home = wide(0.0, 0.0)
+    for yaw in [0.4f32 + 3.0 * turn, 0.4 - 2.0 * turn] {
+        assert close(wide(yaw, 0.0).lerp(home, 0.5).yaw, yaw - 0.2, 0.001)
+    }
+    // Across the seam at pi: 3.0 to -3.0 is 0.28 rad onward, not 6 back.
+    assert close(wide(3.0, 0.0).lerp(wide(-3.0, 0.0), 0.5).yaw, std.f32.PI, 0.001)
+}
+
 test "a pan slides the picture by its share of the view height at any distance" {
     for distance in [3.0f32, 30.0] {
         let c = Camera { distance, ..wide(0.6, 0.3) }

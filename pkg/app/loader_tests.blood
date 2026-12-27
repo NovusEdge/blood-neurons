@@ -61,7 +61,7 @@ test "a newer pack is refused with a clear message" {
     provide { std.sys.Host } {
         let s = State.new(.Native)
         let _ = apply(mut s, .OpenPack { url: "pack://new" })
-        settle(mut s, "specs/fixtures/pack/bad/min_reader_2")?
+        settle(mut s, "specs/fixtures/pack/bad/min_reader_3")?
         assert s.phase is .Error { message } && message.contains("needs a newer app")
         assert s.overview.is_none()
         assert s.outbox.is_empty()
@@ -132,11 +132,11 @@ test "a search loads the whole vocabulary and the index blocks asked for" {
         let s = opened(.Native, "specs/fixtures/pack/tiny_none")?
         // A query no token matches, so search itself asks for no index block.
         let _ = apply(mut s, .Search { query: "zzz" })
-        s.load_index([8u32])
+        s.load_index([7u32])
         settle(mut s, "specs/fixtures/pack/tiny_none")?
         let .Some(m) = s.manifest else { assert false; return }
         for local in 0u32..m.vocab_local_count { assert s.token_text(local).is_some() }
-        assert s.index.contains(8u32) && !s.index.contains(0u32)
+        assert s.index.contains(7u32) && !s.index.contains(0u32)
     }
 }
 

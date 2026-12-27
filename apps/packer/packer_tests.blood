@@ -127,12 +127,33 @@ test "a compressed arrow body is refused" {
     }
 }
 
+// The redistributed bytes carry their sources' terms: a pack without them must not be published.
+test "the manifest carries the licence notices of the dataset and of the files given" {
+    provide { std.sys.Host } {
+        let out = std.r#test.TempDir.with_prefix("nxn")?
+        defer std.r#test.TempDir.close_quiet(move out)
+        let extra = std.path.join(out.path(), "tokenizer-LICENSE")
+        std.sys.Fs.write_atomic(extra, std.bytes.of_str("tokenizer licence text"))?
+        let _ = pack_dataset(TINY, out.path(), true, 25165824u64, 8192u32, INDEX_BYTES, 0u32, .None, [extra.clone()])?
+        let m = manifest_at(out.path())?
+        for source in m.sources {
+            assert m.notices.contains("${source.0} ${source.1}: ${source.2}")
+        }
+        assert !m.sources.is_empty()
+        for name in ["catalog-NOTICE", "catalog-LICENSE", "upstream-LICENSE"] {
+            let path = "$TINY/licences/$name"
+            if std.sys.Fs.exists(path)? { assert m.notices.contains(std.sys.Fs.read(path)?.to_str()?) }
+        }
+        assert m.notices.contains("tokenizer licence text")
+    }
+}
+
 // The reference pack was written by tools/py from the same dataset with these block sizes.
 test "the derived chunks and manifest are the Python reference's" {
     provide { std.sys.Host } {
         let out = std.r#test.TempDir.with_prefix("nxref")?
         defer std.r#test.TempDir.close_quiet(move out)
-        let _ = pack_dataset(TINY, out.path(), false, 25165824u64, 8u32, 8u32, 4u32)?
+        let _ = pack_dataset(TINY, out.path(), false, 25165824u64, 8u32, 160u32, 4u32)?
         let ours = manifest_at(out.path())?
         let theirs = manifest_at(REFERENCE)?
         assert ours.chunks.len() == theirs.chunks.len()
@@ -149,7 +170,7 @@ test "detail blocks that straddle dataset blocks keep every row once" {
     provide { std.sys.Host } {
         let out = std.r#test.TempDir.with_prefix("nxd")?
         defer std.r#test.TempDir.close_quiet(move out)
-        let _ = pack_dataset(TINY, out.path(), false, 25165824u64, 8u32, 8u32, 3u32)?
+        let _ = pack_dataset(TINY, out.path(), false, 25165824u64, 8u32, 160u32, 3u32)?
         assert joined_detail(out.path())? == joined_detail(REFERENCE)?
         let m = manifest_at(out.path())?
         assert (m.detail_key_for(8u32) ?? "") == "D0000000006"

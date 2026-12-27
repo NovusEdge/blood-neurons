@@ -38,6 +38,7 @@ fn State.open(mut s: State, url: str) {
     fresh.view_h = s.view_h
     fresh.next_id = s.next_id
     fresh.rev = s.rev + 1u64
+    fresh.scene_rev = s.scene_rev + 1u64
     fresh.cache = std.mem.replace(mut s.cache, CacheIndex.new(WEB_CACHE_CAP))
     fresh.log = std.mem.take(mut s.log)
     // Cache writes already queued or in flight still happen: the index records them.
@@ -119,7 +120,7 @@ fn State.delete_cached(mut s: State, move keys: Vec<str>) {
 fn State.fail_pack(mut s: State, move message: str) {
     s.note(message.clone())
     s.phase = Phase.Error { message: move message }
-    s.rev += 1u64
+    s.touch_scene()
 }
 
 fn State.on_manifest(mut s: State, move reply: Reply) {
@@ -147,7 +148,7 @@ fn State.on_manifest(mut s: State, move reply: Reply) {
         s.fail_pack("this model has $neurons neurons; the cap is $NEURON_CAP")
         return
     }
-    s.blocks = map_blocks(m.descriptor)
+    s.blocks = nx.pack.map_blocks(m.descriptor)
     for _ in 0..s.blocks.len() {
         s.maps.push(.None)
         s.map_slots.push(.Absent)
@@ -157,33 +158,8 @@ fn State.on_manifest(mut s: State, move reply: Reply) {
     s.cam_goal = .None
     s.manifest = .Some(move m)
     s.phase = Phase.Overview
-    s.rev += 1u64
+    s.touch_scene()
     s.fetch_chunk("overview")
-}
-
-/// One entry per (layer, group) in id order, with the key of its map chunk.
-fn map_blocks(d: nx.formats.Descriptor) -> Vec<MapBlock> {
-    let has_experts = false
-    for i in 0..d.layer_specs.len() {
-        if d.layer_specs[i].experts > 0u32 { has_experts = true }
-    }
-    let out: Vec<MapBlock> = Vec.new()
-    for i in 0..d.ranges.len() {
-        let layer = d.ranges[i].layer
-        let group = d.ranges[i].group
-        let n = out.len()
-        if n > 0u64 && out[n - 1u64].layer == layer && out[n - 1u64].group == group {
-            out[n - 1u64].count += d.ranges[i].count
-            continue
-        }
-        let key = if has_experts {
-            "L${zero_pad(layer, 2u64)}G${zero_pad(group, 3u64)}"
-        } else {
-            "L${zero_pad(layer, 2u64)}"
-        }
-        out.push(MapBlock { layer, group, id_base: d.ranges[i].id_base, count: d.ranges[i].count, key })
-    }
-    out
 }
 
 fn zero_pad(n: u32, width: u64) -> str {
@@ -331,12 +307,12 @@ fn State.place(mut s: State, key: str, move loaded: Loaded) {
             s.index_slots.insert(first, .Ready)
         }
     }
-    s.rev += 1u64
+    s.touch_scene()
 }
 
 fn State.chunk_failed(mut s: State, key: str, why: str) {
     s.note("chunk $key failed: $why")
-    s.rev += 1u64
+    s.touch_scene()
     if key == "overview" {
         s.phase = Phase.Error { message: "pack overview is damaged: $why" }
         return

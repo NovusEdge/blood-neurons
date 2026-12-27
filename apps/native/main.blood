@@ -9,7 +9,8 @@ struct Host {
     image: ui.ImageId,
     w: u32,
     h: u32,
-    pointer_moved: bool,
+    /// The pointer or what is under it has changed since the last pick.
+    repick: bool,
 }
 
 /// The map's render side, kept outside `Host` so that drawing the UI never borrows it.
@@ -24,7 +25,7 @@ struct Screen {
 /// Nanoseconds per frame and phase.
 struct Times {
     scene: Vec<u64> = [],
-    /// Scene builds on frames where the state had moved, so the scene was rebuilt.
+    /// The frames of `scene` that rebuilt it.
     rebuild: Vec<u64> = [],
     splat: Vec<u64> = [],
     upload: Vec<u64> = [],
@@ -55,7 +56,7 @@ fn to_frame_px(x: f32, y: f32, slot: ui.Rect, fw: u32, fh: u32) -> (f32, f32) {
 fn on_view(mut h: Host, move m: nx.view.ViewMsg) {
     let commands = nx.view.to_commands(h.s, h.u, m)
     nx.view.track(mut h.u, m)
-    if m is .Pointer { .. } { h.pointer_moved = true }
+    if m is .Pointer { .. } { h.repick = true }
     for c in move commands { let _ = nx.app.update(mut h.s, .Cmd { c }) }
 }
 
@@ -80,7 +81,7 @@ fn new_host(a: Args) -> Host {
         image: ui.ImageId.none(),
         w: a.w,
         h: a.h,
-        pointer_moved: false,
+        repick: false,
     }
 }
 
@@ -135,7 +136,7 @@ fn Screen.refresh(
     let resized = sc.frame.resize(width, height)
     if !force && !resized && h.s.rev == sc.drawn_rev { return false }
 
-    let moved = sc.scene.built_rev != h.s.rev
+    let rebuilt = sc.scene.built_rev != h.s.scene_rev
     let start = std.perf.now_ns()
     nx.app.build_scene(mut sc.scene, h.s, nx.app.POINT_BUDGET_NATIVE)
     let built = std.perf.now_ns()
@@ -151,7 +152,7 @@ fn Screen.refresh(
     sc.drawn_rev = h.s.rev
 
     sc.times.scene.push(built - start)
-    if moved { sc.times.rebuild.push(built - start) }
+    if rebuilt { sc.times.rebuild.push(built - start) }
     sc.times.splat.push(rendered - built)
     sc.times.upload.push(uploaded - rendered)
     true
@@ -186,7 +187,7 @@ fn hundredths(ms: f64) -> str {
 
 fn print_times(t: Times) needs { std.sys.Stdio } {
     print_phase("scene build      ", t.scene)
-    print_phase("  camera moved   ", t.rebuild)
+    print_phase("  rebuilt        ", t.rebuild)
     print_phase("splat            ", t.splat)
     print_phase("upload           ", t.upload)
     print_phase("ui draw (view)   ", t.view)
@@ -231,10 +232,12 @@ fn run_interactive(a: Args) -> u8 needs { std.tasks.Tasks, ui.WindowHost, nx.app
                 + screen.times.upload[screen.times.upload.len() - 1u64]
                 + view_ns
             h.u.fps = 1_000_000_000.0 / std.num.max(work, 1u64).to_f32()
+            // A zoom, pan or flight moves neurons under a pointer that stayed put.
+            h.repick = true
             r.invalidate(ui.app.MAIN)
         }
-        if h.pointer_moved {
-            h.pointer_moved = false
+        if h.repick {
+            h.repick = false
             screen.hover(r, mut h)
             r.invalidate(ui.app.MAIN)
         }

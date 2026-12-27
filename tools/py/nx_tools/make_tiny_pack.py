@@ -11,12 +11,13 @@ from . import pack_from_dataset
 from . import pack_ref as P
 
 DATASET = Path(__file__).resolve().parents[3] / "specs" / "fixtures" / "dataset" / "tiny"
-VOCAB_BLOCK, INDEX_BLOCK, DETAIL_BLOCK = 8, 8, 4
+# INDEX_BYTES is small enough that the tiny dataset needs several index blocks of unequal size.
+VOCAB_BLOCK, INDEX_BYTES, DETAIL_BLOCK = 8, 160, 4
 
 
 def build(out, codec, seg_limit=P.SEG_LIMIT, edit=None) -> dict:
     return pack_from_dataset.build(DATASET, out, codec=codec, seg_limit=seg_limit, edit=edit,
-                                   vocab_block=VOCAB_BLOCK, index_block=INDEX_BLOCK, detail_neurons=DETAIL_BLOCK)
+                                   vocab_block=VOCAB_BLOCK, index_bytes=INDEX_BYTES, detail_neurons=DETAIL_BLOCK)
 
 
 def _rewrite_manifest(pack_dir, manifest):
@@ -32,10 +33,10 @@ def _flip_byte(pack_dir, entry, at):
 
 def build_bad(root):
     """Damaged copies of the uncompressed tiny pack, one defect each."""
-    packs = {name: root / name for name in ("min_reader_2", "truncated_manifest", "flipped_chunk", "unknown_dtype")}
+    packs = {name: root / name for name in ("min_reader_3", "truncated_manifest", "flipped_chunk", "unknown_dtype")}
     manifests = {name: build(path, codec="none") for name, path in packs.items()}
 
-    _rewrite_manifest(packs["min_reader_2"], dict(manifests["min_reader_2"], min_reader=2))
+    _rewrite_manifest(packs["min_reader_3"], dict(manifests["min_reader_3"], min_reader=3))
 
     manifest_path = packs["truncated_manifest"] / "manifest.json"
     data = manifest_path.read_bytes()
