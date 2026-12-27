@@ -7,6 +7,67 @@ pub fn render(mut f: Frame, cam: Camera, pts: Points, lines: [Line]) {
 /// `render` with a chosen band count. The image is the same for every count; bands shorter
 /// than 8 rows are merged.
 pub fn render_bands(mut f: Frame, cam: Camera, pts: Points, lines: [Line], bands: u32) {
+    let (view, band_rows) = prepare(mut f, cam, pts, bands)
+    let width = f.w.to_u64()
+    let height = f.h.to_u64()
+    let pixels = width * height
+    let band_pixels = band_rows * width
+    // Each buffer leaves `f` for its pass, as in `render_parallel`.
+    if f.has_discs {
+        let nearest = std.mem.take(mut f.nearest)
+        for band in 0..(height + band_rows - 1) / band_rows {
+            let first = band * band_pixels
+            disc_band(mut nearest[first..std.num.min(first + band_pixels, pixels)], band * band_rows, width, f, pts)
+        }
+        f.nearest = nearest
+    }
+    let acc = std.mem.take(mut f.acc)
+    for band in 0..(height + band_rows - 1) / band_rows {
+        let first = band * band_pixels
+        light_band(mut acc[first * 4..std.num.min(first + band_pixels, pixels) * 4], band, band_rows, width, f, pts)
+    }
+    f.acc = acc
+    // Lines go in after the discs have cleared what is under them, so they cross in front.
+    for line in lines { draw_line(mut f, view, line) }
+    let rgba = std.mem.take(mut f.rgba)
+    for band in 0..(height + band_rows - 1) / band_rows {
+        let first = band * band_pixels
+        pixel_band(mut rgba[first * 4..std.num.min(first + band_pixels, pixels) * 4], first, width, f, pts)
+    }
+    f.rgba = rgba
+}
+
+/// `render` with the per-pixel passes spread over the task pool, one job per band. The image is
+/// the same. Projection, binning and lines stay on the calling thread.
+pub fn render_parallel(mut f: Frame, cam: Camera, pts: Points, lines: [Line]) needs { std.tasks.Tasks } {
+    let (view, band_rows) = prepare(mut f, cam, pts, DEFAULT_BANDS)
+    let width = f.w.to_u64()
+    let band_pixels = band_rows * width
+    // A band owns the same rows of `nearest`, `acc` and `rgba`, so no two jobs share a pixel.
+    // Each buffer leaves `f` for its pass, so that the jobs can read the rest of the frame.
+    if f.has_discs {
+        let nearest = std.mem.take(mut f.nearest)
+        std.tasks.par_for_chunks_mut(mut nearest, band_pixels, |band: u64, mut rows: [u64]| {
+            disc_band(mut rows, band * band_rows, width, f, pts)
+        })
+        f.nearest = nearest
+    }
+    let acc = std.mem.take(mut f.acc)
+    std.tasks.par_for_chunks_mut(mut acc, band_pixels * 4, |band: u64, mut rows: [u16]| {
+        light_band(mut rows, band, band_rows, width, f, pts)
+    })
+    f.acc = acc
+    for line in lines { draw_line(mut f, view, line) }
+    let rgba = std.mem.take(mut f.rgba)
+    std.tasks.par_for_chunks_mut(mut rgba, band_pixels * 4, |band: u64, mut rows: [u8]| {
+        pixel_band(mut rows, band * band_pixels, width, f, pts)
+    })
+    f.rgba = rgba
+}
+
+// Everything that has to run before the bands: projection, radii, and which points each band and
+// the disc passes read.
+fn prepare(mut f: Frame, cam: Camera, pts: Points, bands: u32) -> (View, u64) {
     let view = View.new(cam, f.w, f.h)
     let crowd = project(mut f, view, cam.distance, pts)
     f.dim = dim_for(f, pts.look, crowd)
@@ -14,35 +75,43 @@ pub fn render_bands(mut f: Frame, cam: Camera, pts: Points, lines: [Line], bands
     let height = f.h.to_u64()
     let wanted = std.num.max(bands, 1u32).to_u64()
     let band_rows = std.num.max((height + wanted - 1) / wanted, MIN_BAND_ROWS)
-    let band_count = (height + band_rows - 1) / band_rows
-    bin(mut f, pts, crowd, band_rows, band_count)
+    bin(mut f, pts, crowd, band_rows, (height + band_rows - 1) / band_rows)
+    (view, band_rows)
+}
 
-    let sums = f.acc.view_of_mut()
-    sums.fill(0u16)
-    let width = f.w.to_u64()
-    for band in 0..band_count {
-        let first_row = band * band_rows
-        let end_row = std.num.min(first_row + band_rows, height)
-        let ids = f.band_points.view_of()[f.band_start[band]..f.band_start[band + 1]]
-        splat_band(
-            mut f.acc[first_row * width * 4..end_row * width * 4],
-            width,
-            first_row,
-            ids,
-            f.screen_x.view_of(),
-            f.screen_y.view_of(),
-            f.radius.view_of(),
-            f.fade.view_of(),
-            f.dim,
-            pts,
-            f.kernels.view_of(),
-        )
+// Clears one band's sums, adds its glow points and empties the pixels a disc covers.
+fn light_band(mut rows: [u16], band: u64, band_rows: u64, width: u64, f: Frame, pts: Points) {
+    rows.fill(0u16)
+    let first_row = band * band_rows
+    let ids = f.band_points.view_of()[f.band_start[band]..f.band_start[band + 1]]
+    splat_band(
+        mut rows,
+        width,
+        first_row,
+        ids,
+        f.screen_x.view_of(),
+        f.screen_y.view_of(),
+        f.radius.view_of(),
+        f.fade.view_of(),
+        f.dim,
+        pts,
+        f.kernels.view_of(),
+    )
+    if !f.has_discs { return }
+    let first = first_row * width
+    for at in 0..rows.len() / 4 {
+        if f.nearest[first + at] == NO_DISC { continue }
+        rows[at * 4] = 0u16
+        rows[at * 4 + 1] = 0u16
+        rows[at * 4 + 2] = 0u16
     }
-    splat_discs(mut f, pts)
-    // Lines go in after the discs have cleared what is under them, so they cross in front.
-    for line in lines { draw_line(mut f, view, line) }
-    tonemap(mut f)
-    shade_discs(mut f, pts)
+}
+
+// The image rows of one band, which start at pixel `first`: tonemapped sums, then spheres.
+fn pixel_band(mut rgba: [u8], first: u64, width: u64, f: Frame, pts: Points) {
+    let pixels = rgba.len() / 4
+    tonemap(mut rgba, f.acc.view_of()[first * 4..(first + pixels) * 4], f.tone.view_of())
+    if f.has_discs { shade_discs(mut rgba, first, width, f, pts) }
 }
 
 // Radii are in pixels. A disc of `SPHERE_FROM` or more is a shaded sphere that hides what is
@@ -218,11 +287,12 @@ fn band_span(f: Frame, i: u64, band_rows: u64) -> (u64, u64) {
 }
 
 // Settles each radius and counting-sorts the visible glow points into bands: band b owns
-// band_points[band_start[b]..band_start[b + 1]]. Discs are not binned: the depth test makes
-// their order irrelevant, and a large one spans more bands than a band list has room for.
+// band_points[band_start[b]..band_start[b + 1]]. Discs go into one list that every band scans:
+// a large one spans more bands than a band list has room for.
 fn bin(mut f: Frame, pts: Points, crowd: Crowd, band_rows: u64, band_count: u64) {
     let starts = f.band_start.view_of_mut()
     starts.fill(0u64)
+    let discs = 0u64
     for i in 0..f.projected {
         if f.depth[i] < 0.0 { continue }
         let base = settled(pts.look, crowd, f.radius[i].to_i32())
@@ -233,10 +303,17 @@ fn bin(mut f: Frame, pts: Points, crowd: Crowd, band_rows: u64, band_count: u64)
             continue
         }
         f.radius[i] = radius.to_u8()
-        if is_disc(pts.look, base) { continue }
+        if is_disc(pts.look, base) {
+            f.spheres.ensure(radius)
+            f.disc_points[discs] = i.to_u32()
+            discs += 1u64
+            continue
+        }
         let (first, last) = band_span(f, i, band_rows)
         for band in first..=last { f.band_start[band] = f.band_start[band] + 1 }
     }
+    f.disc_count = discs
+    f.has_discs = discs != 0u64
     let total = 0u64
     for band in 0..band_count {
         total = total + f.band_start[band]

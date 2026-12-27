@@ -22,12 +22,9 @@ fn tone_of(table: [u8], acc: u16) -> u8 {
     table[std.num.min(acc.to_u32() >> TONE_SHIFT, TONE_LEN - 1).to_u64()]
 }
 
-fn tonemap(mut f: Frame) {
-    let pixels = f.w.to_u64() * f.h.to_u64()
-    let table = f.tone.view_of()
-    let acc = f.acc.view_of()
-    let rgba = f.rgba.view_of_mut()
-    for i in 0..pixels {
+// `acc` and `rgba` cover the same pixels.
+fn tonemap(mut rgba: [u8], acc: [u16], table: [u8]) {
+    for i in 0..rgba.len() / 4 {
         rgba[i * 4] = tone_of(table, acc[i * 4])
         rgba[i * 4 + 1] = tone_of(table, acc[i * 4 + 1])
         rgba[i * 4 + 2] = tone_of(table, acc[i * 4 + 2])

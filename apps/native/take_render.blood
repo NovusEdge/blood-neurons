@@ -36,7 +36,7 @@ fn Player.open(path: str, pack: Option<str>) -> Player needs { std.sys.Fs } fail
 
 /// Plays frame `n` and renders its map. Call for frames in order from 0. A refused command is
 /// reported and the take goes on.
-fn Player.render(mut p: Player, n: u32) needs { nx.app.Platform, std.sys.Stdio } fails { HostError } {
+fn Player.render(mut p: Player, n: u32) needs { nx.app.Platform, std.sys.Stdio, std.tasks.Tasks } fails { HostError } {
     let root = p.root.clone()
     let outcomes = nx.app.step_take(mut p.s, p.take, n, mut p.cursor, { (mut s: nx.app.State) -> () => serve_dir(mut s, root) })
     if p.s.phase is .Error { message } { fail HostError { why: "${p.root}: $message" } }
@@ -63,18 +63,18 @@ fn serve_dir(mut s: nx.app.State, root: str) needs { nx.app.Platform } {
 }
 
 /// Rebuilds the scene if the state moved and renders it into `frame`, whose size the caller set.
-fn draw_map_frame(mut scene: nx.app.Scene, mut frame: nx.render.Frame, s: nx.app.State) {
+fn draw_map_frame(mut scene: nx.app.Scene, mut frame: nx.render.Frame, s: nx.app.State) needs { std.tasks.Tasks } {
     nx.app.build_scene(mut scene, s, nx.app.POINT_BUDGET_NATIVE)
     splat(mut frame, scene, s)
 }
 
-fn splat(mut frame: nx.render.Frame, scene: nx.app.Scene, s: nx.app.State) {
+fn splat(mut frame: nx.render.Frame, scene: nx.app.Scene, s: nx.app.State) needs { std.tasks.Tasks } {
     frame.reserve_points(scene.pts.pos.len())
-    nx.render.render(mut frame, s.cam, scene.pts, scene.lines.view_of())
+    nx.render.render_parallel(mut frame, s.cam, scene.pts, scene.lines.view_of())
 }
 
 /// The SHA-256 of the CPU map frame of every frame of the take.
-fn take_hashes(take: str, root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { HostError } {
+fn take_hashes(take: str, root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { HostError } {
     provide { DiskPlatform } {
         let p = Player.open(take, .Some(root.clone()))?
         let hashes: Vec<str> = Vec.new()
@@ -88,7 +88,7 @@ fn take_hashes(take: str, root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Std
 
 /// `--take`: writes `f%05d.rgba` map frames into `out`, or, when `hashes` is given, one
 /// `frame sha256` line per frame into it and no images.
-fn write_take(take: str, pack: Option<str>, out: Option<str>, hashes: Option<str>) needs { nx.app.Platform, std.sys.Fs, std.sys.Stdio } fails { HostError } {
+fn write_take(take: str, pack: Option<str>, out: Option<str>, hashes: Option<str>) needs { nx.app.Platform, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { HostError } {
     if hashes is .Some(file) {
         let root = match pack {
             .Some(dir) => dir.clone(),

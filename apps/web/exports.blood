@@ -181,6 +181,15 @@ pub fn nx_registry(handle: u64, url: [u8], data: [u8], open_first: bool) -> bool
     load_registry(mut s.model, url, data, open_first)
 }
 
+/// Makes the next `nx_render` draw although nothing changed. The bench times every frame.
+@export("nx_redraw")
+pub fn nx_redraw(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.frame_rev = std.u64.MAX
+    true
+}
+
 @export("nx_command")
 pub fn nx_command(handle: u64, json: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }

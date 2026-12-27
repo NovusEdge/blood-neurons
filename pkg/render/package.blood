@@ -1,6 +1,8 @@
 Package {
     name: "nx.render",
     caps: [],
+    // Only the test that compares the pooled render with the serial one.
+    test_caps: [.Scheduler],
     deps: [Dep { name: "nx.formats" }],
     test_deps: [Dep { name: "verify", source: .Blood }],
 }

@@ -93,57 +93,39 @@ fn Spheres.ensure(mut s: Spheres, radius: i32) {
     }
 }
 
-// Depth-tests every disc into `nearest` and clears the glow under them.
-fn splat_discs(mut f: Frame, pts: Points) {
-    let discs = false
-    for i in 0..f.projected {
-        if f.depth[i] < 0.0 { continue }
+// Depth-tests every disc that reaches this band into its rows of `nearest`. The minimum makes
+// the order irrelevant.
+fn disc_band(mut nearest: [u64], first_row: u64, width: u64, f: Frame, pts: Points) {
+    nearest.fill(NO_DISC)
+    let end_row = (first_row + nearest.len() / width).to_i32()
+    for d in 0..f.disc_count {
+        let i = f.disc_points[d].to_u64()
         let radius = f.radius[i].to_i32()
-        if !is_disc(pts.look, radius - class_boost(pts.size[i])) { continue }
-        if !discs {
-            let nearest = f.nearest.view_of_mut()
-            nearest.fill(NO_DISC)
-            discs = true
+        let (variant, left, top) = place(f.screen_x[i], f.screen_y[i], radius)
+        let side = 2 * radius + 1
+        let first_tap = std.num.max(first_row.to_i32() - top, 0i32)
+        let end_tap = std.num.min(end_row - top, side)
+        if end_tap <= first_tap { continue }
+        let key = (std.f32.to_bits(f.depth[i]).to_u64() << 32u64) | i
+        let rows_from = f.spheres.row_start[radius.to_u64()] + variant * side.to_u64()
+        for tap_y in first_tap..end_tap {
+            let (first, end) = f.spheres.rows[rows_from + tap_y.to_u64()]
+            let from = std.num.max(left + first.to_i32(), 0i32)
+            let to = std.num.min(left + end.to_i32(), width.to_i32())
+            if to <= from { continue }
+            let line = ((top + tap_y).to_u64() - first_row) * width
+            for at in line + from.to_u64()..line + to.to_u64() { nearest[at] = std.num.min(nearest[at], key) }
         }
-        f.spheres.ensure(radius)
-        splat_disc(mut f, i, radius)
-    }
-    f.has_discs = discs
-    if !discs { return }
-    for at in 0..f.nearest.len() {
-        if f.nearest[at] == NO_DISC { continue }
-        f.acc[at * 4] = 0u16
-        f.acc[at * 4 + 1] = 0u16
-        f.acc[at * 4 + 2] = 0u16
     }
 }
 
-fn splat_disc(mut f: Frame, i: u64, radius: i32) {
-    let (variant, left, top) = place(f.screen_x[i], f.screen_y[i], radius)
-    let side = 2 * radius + 1
-    let key = (std.f32.to_bits(f.depth[i]).to_u64() << 32u64) | i
-    let width = f.w.to_i32()
-    let first_row = std.num.max(-top, 0i32)
-    let end_row = std.num.min(f.h.to_i32() - top, side)
-    let rows_from = f.spheres.row_start[radius.to_u64()] + variant * side.to_u64()
-    for tap_y in first_row..end_row {
-        let (first, end) = f.spheres.rows[rows_from + tap_y.to_u64()]
-        let from = std.num.max(left + first.to_i32(), 0i32)
-        let to = std.num.min(left + end.to_i32(), width)
-        if to <= from { continue }
-        let line = (top + tap_y).to_u64() * width.to_u64()
-        for at in line + from.to_u64()..line + to.to_u64() { f.nearest[at] = std.num.min(f.nearest[at], key) }
-    }
-}
-
-// Writes the nearest sphere of each pixel over the tonemapped image. Lines already there stay
-// where they are brighter.
-fn shade_discs(mut f: Frame, pts: Points) {
-    if !f.has_discs { return }
+// Writes the nearest sphere of each pixel over the tonemapped image, whose first pixel is
+// `first`. Lines already there stay where they are brighter.
+fn shade_discs(mut rgba: [u8], first: u64, width: u64, f: Frame, pts: Points) {
     let shading = if pts.look.style == .Flat { 0.0 } else { std.f32.clamp(pts.look.shading, 0.0, 1.0) }
     let strength = (shading * 256.0).to_u32()
-    let width = f.w.to_u64()
-    for at in 0..width * f.h.to_u64() {
+    for out in 0..rgba.len() / 4 {
+        let at = first + out
         let key = f.nearest[at]
         if key == NO_DISC { continue }
         let i = key & 4294967295u64
@@ -162,7 +144,7 @@ fn shade_discs(mut f: Frame, pts: Points) {
         for k in 0..3u64 {
             let lit = std.num.min((channels[k].to_u32() * diffuse) / 255u32 + highlight, 255u32)
             let value = ((((lit * fade) >> 8u32) * coverage) / 255u32).to_u8()
-            f.rgba[at * 4 + k] = std.num.max(f.rgba[at * 4 + k], value)
+            rgba[out * 4 + k] = std.num.max(rgba[out * 4 + k], value)
         }
     }
 }
