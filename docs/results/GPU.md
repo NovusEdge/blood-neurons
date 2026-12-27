@@ -1,6 +1,6 @@
 # GPU: a native GPU point pass for the live window
 
-Status: done, except the laptop timing, which is the owner's. Base `c847074`, sandbox `nx-gpun` (4 vCPU, 8 GB, lavapipe), Blood 0.0.24. `sh scripts/check.sh` exits 0 with Chromium installed: 234 Blood tests, 191 pytest, 12 bun, `web e2e ok`, `golden flythrough: same frames`.
+Status: done, except the laptop timing, which is the owner's. Base `c847074` with `lod` (`7ae83ba`) merged in, sandbox `nx-gpun` (4 vCPU, 8 GB, lavapipe), Blood 0.0.24. `sh scripts/check.sh` exits 0 with Chromium installed: 240 Blood tests, 191 pytest, 12 bun, `web e2e ok`, `golden flythrough: same frames`. The parity frames and timings below were taken before the merge; with level of detail on, the CPU renderer now draws far layers as images and the GPU does not.
 
 This is option b1 of `docs/spikes/gpu-render.md`, native half only.
 
@@ -17,7 +17,7 @@ This is option b1 of `docs/spikes/gpu-render.md`, native half only.
 - With no `--renderer`, the window and `--bench` use a hardware adapter if there is one, else the CPU with one line on stderr. A software adapter (lavapipe) is used only with `--renderer gpu`.
 - `--take` (without `--bench`) always uses the CPU renderer.
 - A device error drops the GPU and continues on the CPU.
-- Point instances (16 bytes each) are uploaded when `Scene.built_rev` changes. A camera move writes a 112 byte uniform.
+- Point instances (16 bytes each) are uploaded when `(Scene.built_rev, State.focus_rev)` changes, so a hover or selection sends all of them again and a camera move writes only a 112 byte uniform.
 - Links are drawn in the same pass, with the CPU renderer's Wu weights. Highlights and hits are point colours and need nothing extra.
 - No new dependency. It links `libwgpu_native`, which `pkg/ui` already needs.
 
@@ -68,10 +68,13 @@ The first line should print `renderer: gpu (...Iris...)`, and the summary ends `
 - No `--renderer`: prints `renderer: no GPU adapter, using the CPU`.
 - With no Vulkan driver at all, `ui` itself cannot open, before this renderer matters.
 
-## For the merge with `lod`
+## With level of detail
 
-- `pkg/gpu/view.blood` and `points.wgsl` repeat the constants and size rules of `pkg/render` (`splat.blood`, `camera.blood`, `pick.blood`). A change to them there has to be made here. The parity test catches it for the three styles.
-- The upload is keyed on `Scene.built_rev`. If level of detail changes `Scene.pts` without moving `built_rev` (a selection that depends on the camera, say), the key has to change with it.
+Merged with `lod` (`7ae83ba`, see `LOD.md`).
+
+- The GPU draws every point one by one. `Look.lod`, `Look.max_points` and the baked layer images are read by the CPU renderer only, so the "Max points" slider and the "Far layers as images" button do nothing in a GPU window, where far layers look as they do with images off.
+- A rebuild still bakes the images, which the GPU path does not use (`LOD.md` puts a rebuild at 18 to 28 ms).
+- `pkg/gpu/view.blood` and `points.wgsl` repeat the constants and size rules of `pkg/render` (`splat.blood`, `camera.blood`, `pick.blood`). A change there has to be made here. The parity test catches it for the three styles.
 - `blood test` caches verdicts without seeing `points.wgsl`: after a shader-only edit, run `BLOOD_NO_VERDICT_CACHE=1 blood test nx.gpu`.
 
 ## Not done

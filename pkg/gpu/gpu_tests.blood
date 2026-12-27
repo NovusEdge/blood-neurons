@@ -78,7 +78,7 @@ test "the GPU image matches the CPU image" {
                     let gpu = frame(320u32, 200u32)
                     nx.render.render(mut cpu, cam(distance), pts, lines)
                     rev += 1u64
-                    assert r.draw(mut gpu, cam(distance), pts, lines, rev)
+                    assert r.draw(mut gpu, cam(distance), pts, lines, (rev, 0u64))
                     assert lit_difference(cpu, gpu) < 2.0f64
                 }
             }
@@ -87,18 +87,20 @@ test "the GPU image matches the CPU image" {
     }
 }
 
+// Both halves of the revision: a repaint moves only the second.
 test "points are uploaded only when their revision moves" {
     provide { Gpu, std.tasks.PoolTasks } {
         if software() is .Some(r) {
             let pts = cloud(64u64, 1u64, 4.0)
             let f = frame(64u32, 64u32)
-            assert r.draw(mut f, cam(10.0), pts, [], 5u64)
-            assert r.draw(mut f, cam(11.0), pts, [], 5u64)
+            assert r.draw(mut f, cam(10.0), pts, [], (5u64, 0u64))
+            assert r.draw(mut f, cam(11.0), pts, [], (5u64, 0u64))
             let _ = f.resize(80u32, 64u32)
-            assert r.draw(mut f, cam(11.0), pts, [], 5u64)
+            assert r.draw(mut f, cam(11.0), pts, [], (5u64, 0u64))
             assert r.uploads == 1u64
-            assert r.draw(mut f, cam(11.0), cloud(500u64, 2u64, 4.0), [], 6u64)
-            assert r.uploads == 2u64
+            assert r.draw(mut f, cam(11.0), pts, [], (5u64, 1u64))
+            assert r.draw(mut f, cam(11.0), pts, [], (6u64, 1u64))
+            assert r.uploads == 3u64
             r.close()
         }
     }

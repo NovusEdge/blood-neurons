@@ -30,9 +30,45 @@ test "moving the camera marks the map changed and leaves the scene alone" {
         assert s.rev > rev
         build_scene(mut sc, s, POINT_BUDGET_NATIVE)
         assert sc.built_rev == built
-        let _ = apply(mut s, .Hover { id: .Some(3u32) })
+        let _ = apply(mut s, .SetMode { mode: .Supported })
         build_scene(mut sc, s, POINT_BUDGET_NATIVE)
         assert sc.built_rev != built
+    }
+}
+
+// Hovering is the commonest change of all. It must repaint its points to exactly what a full
+// build would draw, without one.
+test "hover and selection repaint the scene without rebuilding it" {
+    provide { std.sys.Host } {
+        let s = opened(.Native, TINY)?
+        let sc = Scene {}
+        build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+        let built = sc.built_rev
+        let steps: [(Option<u32>, Option<u32>)] = [
+            (.Some(3u32), .None),
+            (.Some(9u32), .Some(3u32)),
+            (.Some(3u32), .Some(3u32)),
+            (.None, .Some(12u32)),
+            (.None, .None),
+        ]
+        for step in steps {
+            let _ = apply(mut s, .Hover { id: step.0 })
+            let _ = apply(mut s, .Select { id: step.1 })
+            settle(mut s, TINY)?
+            build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+            assert sc.built_rev == built
+            let fresh = Scene {}
+            build_scene(mut fresh, s, POINT_BUDGET_NATIVE)
+            assert sc.pts.color == fresh.pts.color
+            assert sc.pts.size == fresh.pts.size
+            assert sc.lines.len() == fresh.lines.len()
+        }
+        let _ = apply(mut s, .SetLook { look: LookSettings { size: 1.5, max_points: 20_000u32, ..s.look } })
+        build_scene(mut sc, s, POINT_BUDGET_NATIVE)
+        assert sc.built_rev == built
+        let fresh = Scene {}
+        build_scene(mut fresh, s, POINT_BUDGET_NATIVE)
+        assert sc.pts.look == fresh.pts.look
     }
 }
 

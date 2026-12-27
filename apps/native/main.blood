@@ -129,7 +129,7 @@ fn open_gpu(a: Args) -> Option<nx.gpu.Renderer> needs { nx.gpu.Gpu, std.sys.Stdi
 /// draws from then on.
 fn Screen.paint(mut sc: Screen, s: nx.app.State) needs { nx.gpu.Gpu, std.sys.Stdio, std.tasks.Tasks } {
     if std.mem.take(mut sc.gpu) is .Some(r) {
-        if r.draw(mut sc.frame, s.cam, sc.scene.pts, sc.scene.lines.view_of(), sc.scene.built_rev) {
+        if r.draw(mut sc.frame, s.cam, sc.scene.pts, sc.scene.lines.view_of(), (sc.scene.built_rev, s.focus_rev)) {
             sc.gpu = .Some(r)
             return
         }

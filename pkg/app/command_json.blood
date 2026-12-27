@@ -71,6 +71,8 @@ pub fn command_to_json(c: Command) -> std.json.Value {
             fields.float("floor", look.floor)
             fields.float("shading", look.shading)
             fields.text("style", match look.style { .Sphere => "Sphere", .Glow => "Glow", .Flat => "Flat" })
+            fields.put("lod", std.json.Value.Bool { value: look.lod })
+            fields.uint("max_points", look.max_points)
             "SetLook"
         }
         .ResetLook => "ResetLook",
@@ -158,7 +160,14 @@ pub fn command_from_json(v: std.json.Value) -> Command fails { CommandJsonError 
             Command.SetMode { mode }
         }
         "SetLook" => {
-            only(body, name, ["size", "min_px", "floor", "shading", "style"])?
+            only(body, name, ["size", "min_px", "floor", "shading", "style", "lod", "max_points"])?
+            // Takes recorded before these two existed leave them out.
+            let lod = if body.get_view("lod").is_some() { bool_at(body, name, "lod")? } else { LookSettings {}.lod }
+            let max_points = if body.get_view("max_points").is_some() {
+                uint_at(body, name, "max_points")?
+            } else {
+                LookSettings {}.max_points
+            }
             let style = match text_at(body, name, "style")? {
                 "Sphere" => nx.render.LookStyle.Sphere,
                 "Glow" => nx.render.LookStyle.Glow,
@@ -171,6 +180,8 @@ pub fn command_from_json(v: std.json.Value) -> Command fails { CommandJsonError 
                 floor: float_at(body, name, "floor")?,
                 shading: float_at(body, name, "shading")?,
                 style,
+                lod,
+                max_points,
             } }
         }
         "ResetLook" => {
@@ -281,6 +292,11 @@ fn member(v: std.json.Value, path: str, key: str) -> std.json.Value fails { Comm
 fn text_at(v: std.json.Value, path: str, key: str) -> str fails { CommandJsonError } {
     let .Some(s) = member(v, path, key)?.as_str() else { fail bad(join(path, key), "expected a string") }
     s
+}
+
+fn bool_at(v: std.json.Value, path: str, key: str) -> bool fails { CommandJsonError } {
+    let .Some(b) = member(v, path, key)?.as_bool() else { fail bad(join(path, key), "expected true or false") }
+    b
 }
 
 fn uint_at(v: std.json.Value, path: str, key: str) -> u32 fails { CommandJsonError } {

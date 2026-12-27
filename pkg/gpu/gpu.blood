@@ -31,7 +31,7 @@ pub struct Renderer {
     priv handle: u64,
     /// The adapter's name.
     pub name: str,
-    priv uploaded_rev: u64 = u64.MAX,
+    priv uploaded_rev: Option<(u64, u64)> = .None,
     /// How many times the point instances have been sent to the GPU.
     pub uploads: u64 = 0u64,
     /// The view and crowd of the last `draw`, which `pick` reads.
@@ -59,20 +59,21 @@ fn try_open(allow_software: bool) -> (u64, str) needs { Gpu } {
 
 pub fn Renderer.close(r: Renderer) needs { Gpu } { Gpu.close(r.handle) }
 
-/// Draws what `nx.render.render` would draw into `frame.rgba`. The points are uploaded only when
-/// `points_rev` differs from the last call's, so it must change whenever `pts` does. Returns false
-/// when the device failed; `frame` then holds no usable image.
+/// Draws what `nx.render.render` would draw into `frame.rgba`, with every point drawn one by one:
+/// `Look.lod`, `Look.max_points` and baked images are the CPU renderer's. The points are uploaded
+/// only when `points_rev` differs from the last call's, so it must change whenever `pts` does.
+/// Returns false when the device failed; `frame` then holds no usable image.
 pub fn Renderer.draw(
     mut r: Renderer,
     mut frame: nx.render.Frame,
     cam: nx.render.Camera,
     pts: nx.render.Points,
     lines: [nx.render.Line],
-    points_rev: u64,
+    points_rev: (u64, u64),
 ) -> bool needs { Gpu, std.tasks.Tasks } {
-    if points_rev != r.uploaded_rev {
+    if r.uploaded_rev != .Some(points_rev) {
         if Gpu.points(r.handle, instances(pts).view_of()) != 0i32 { return false }
-        r.uploaded_rev = points_rev
+        r.uploaded_rev = .Some(points_rev)
         r.uploads += 1u64
     }
     let view = View.new(cam, frame.w, frame.h)
