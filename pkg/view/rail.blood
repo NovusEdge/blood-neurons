@@ -97,11 +97,42 @@ priv fn separator(mut v: ui.View<ViewMsg>, key: str) {
 
 /// To the right of the rail, level with its button.
 priv fn draw_rail_tip(text: str, top: f32, mut v: ui.View<ViewMsg>) {
-    let tip = floating_style(mut v, 0x27272au32, 6.0, 6.0)
     let at = ui.Insets { left: RAIL_SPACE, top: top + 2.0, right: 0.0, bottom: 0.0 }
     v.col("rail_tip_at", ui.Box { w: .Fill, h: .Fill, pad: at }, |mut v| {
-        v.col("rail_tip", ui.Box { w: .Hug, style: tip }, |mut v| { v.label(text) })
+        tip_box(mut v, "rail_tip", text)
     })
+}
+
+const ZOOM_W: f32 = 80.0
+
+/// designme's zoom bar, floating at the map's bottom right.
+priv fn draw_zoom_bar(mut v: ui.View<ViewMsg>) {
+    let pill = floating_style(mut v, FLOAT_RGB, 20.0, 4.0)
+    let corner = ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, gap: 6.0, pad: ui.Insets.all(RAIL_INSET) }
+    v.col("zoom_at", corner, |mut v| {
+        let above = v.scope_id().child("zoom")
+        if v.hover_within(above.child("zoom_out")) { tip_box(mut v, "zoom_tip", "Zoom out  -") }
+        if v.hover_within(above.child("zoom_in")) { tip_box(mut v, "zoom_tip", "Zoom in  +") }
+        v.row("zoom", ui.Box { w: .Fixed { pt: ZOOM_W }, gap: 2.0, align: .Center, style: pill }, |mut v| {
+            zoom_button(mut v, "zoom_out", "Zoom out", false, minus_icon)
+            zoom_button(mut v, "zoom_in", "Zoom in", true, plus_icon)
+        })
+        swallow_pointer(mut v)
+    })
+}
+
+priv fn zoom_button(
+    mut v: ui.View<ViewMsg>,
+    key: str,
+    name: str,
+    zoom_in: bool,
+    icon: fn(mut ui.canvas.Ctx, ui.canvas.StrokeStyle),
+) {
+    let theme = ui.Theme.dark()
+    let ink = if v.hover_within(v.scope_id().child(key)) { theme.text } else { theme.muted }
+    let _ = control(mut v, key, name, ui.Size { w: TOOL, h: TOOL }, icon_skin(false), ui.Box { justify: .Center },
+        .Cmd { c: zoom_step(zoom_in) },
+        |mut v| { icon16(mut v, "icon", ink, icon) })
 }
 
 priv fn draw_flyout(s: nx.app.State, area: ui.Rect, mut v: ui.View<ViewMsg>) {

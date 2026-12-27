@@ -183,6 +183,23 @@ fn click(mut w: ui.Scene<ViewMsg>, mut a: Harness, x: f32, y: f32) {
     frame(mut w, a)
 }
 
+fn focus_search(mut w: ui.Scene<ViewMsg>, mut a: Harness) {
+    click(mut w, mut a, bar_layout(VW).search_x + 120.0, TOPBAR_H / 2.0)
+    a.got.clear()
+    a.sent.clear()
+}
+
+/// Sends the commands the UI produced to the app, as a host does.
+fn apply_sent(mut a: Harness) {
+    for i in 0..a.sent.len() { let _ = nx.app.apply(mut a.s, a.sent[i].clone()) }
+    a.sent.clear()
+}
+
+/// The middle of the lens list's row `i`: under the trigger, the padding and the heading.
+fn lens_row(i: u32) -> (f32, f32) {
+    (bar_layout(VW).lens_x + 90.0, TOPBAR_H + 46.0 + 36.0 * i.to_f32())
+}
+
 /// Anything that moves the camera or selects. A press that a button holds still reports where the
 /// pointer is once it leaves the rail, which only moves the hover.
 fn reached_map(got: [ViewMsg]) -> bool {
@@ -268,7 +285,7 @@ test "O and H pick the drag tool, but not while the search field has focus" {
         send(mut w, mut a, .Key { key: .Char { ch: 'o' } })
         assert !a.u.pan_mode
 
-        send(mut w, mut a, .Focus { id: ui.key("app").child("topbar").child("search") })
+        focus_search(mut w, mut a)
         frame(mut w, a)
         send(mut w, mut a, .Key { key: .Char { ch: 'h' } })
         frame(mut w, a)
@@ -305,7 +322,7 @@ test "+ zooms from the window and types into the focused search field" {
         assert kinds(a.got) == "zoom"
 
         a.got.clear()
-        send(mut w, mut a, .Focus { id: ui.key("app").child("topbar").child("search") })
+        focus_search(mut w, mut a)
         frame(mut w, a)
         send(mut w, mut a, .Key { key: .Char { ch: '-' } })
         frame(mut w, a)
@@ -392,10 +409,88 @@ test "arrows move the camera their way, but not while the search field has focus
         let down = pans(mut w, mut a, .Down)
         assert down.len() == 1u64 && down[0].1 < 0.0
 
-        send(mut w, mut a, .Focus { id: ui.key("app").child("topbar").child("search") })
+        focus_search(mut w, mut a)
         frame(mut w, a)
         for key in [ui.KeyIn.Left, .Right, .Up, .Down] {
             assert pans(mut w, mut a, key).is_empty()
         }
+    }
+}
+
+test "picking a lens in the bar's list changes the lens and closes the list" {
+    provide { std.sys.Host } {
+        let a = Harness { s: opened()?, u: UiState {}, got: Vec.new() }
+        let w = ui.Scene.open<ViewMsg>(256u64, VW, VH)
+        w.prefer(.Instant)
+        frame(mut w, a)
+        let before = a.s.lens
+
+        click(mut w, mut a, bar_layout(VW).lens_x + 90.0, TOPBAR_H / 2.0)
+        assert a.u.menu == .Lenses
+        frame(mut w, a)
+        let (x, y) = lens_row(1u32)
+        click(mut w, mut a, x, y)
+        apply_sent(mut a)
+        assert a.s.lens != before
+        assert a.u.menu == .Closed
+    }
+}
+
+test "Escape closes an open list and sends the map nothing" {
+    provide { std.sys.Host } {
+        let a = Harness { s: opened()?, u: UiState { menu: .Lenses }, got: Vec.new() }
+        let w = ui.Scene.open<ViewMsg>(256u64, VW, VH)
+        w.prefer(.Instant)
+        frame(mut w, a)
+        send(mut w, mut a, .Key { key: .Escape })
+        assert a.u.menu == .Closed
+        assert a.sent.is_empty()
+    }
+}
+
+test "presses and drags on an open list, or outside it, never orbit or select" {
+    provide { std.sys.Host } {
+        let a = Harness { s: opened()?, u: UiState { menu: .Lenses }, got: Vec.new() }
+        let w = ui.Scene.open<ViewMsg>(256u64, VW, VH)
+        w.prefer(.Instant)
+        frame(mut w, a)
+
+        // The list's heading is its own blank space: a press there must not fall through.
+        let (x, _) = lens_row(0u32)
+        drag(mut w, mut a, x, TOPBAR_H + 14.0)
+        send(mut w, mut a, .Wheel { x, y: TOPBAR_H + 14.0, dy: -36.0 })
+        assert !reached_map(a.got)
+        assert a.u.menu == .Lenses
+
+        drag(mut w, mut a, 900.0, 500.0)
+        assert !reached_map(a.got)
+        assert a.sent.is_empty()
+        assert a.u.menu == .Closed
+
+        // With the list gone the same drag is the map's again.
+        drag(mut w, mut a, 900.0, 500.0)
+        assert reached_map(a.got)
+    }
+}
+
+test "the search field still takes typing while its results are open" {
+    provide { std.sys.Host } {
+        let a = Harness { s: opened()?, u: UiState {}, got: Vec.new() }
+        let _ = nx.app.apply(mut a.s, .Search { query: " cat" })
+        load(mut a.s)?
+        let w = ui.Scene.open<ViewMsg>(256u64, VW, VH)
+        w.prefer(.Instant)
+        frame(mut w, a)
+        assert results_open(a.s, a.u)
+
+        focus_search(mut w, mut a)
+        frame(mut w, a)
+        send(mut w, mut a, .Key { key: .Char { ch: 'x' } })
+        assert kinds(a.got) == "draft"
+
+        a.got.clear()
+        frame(mut w, a)
+        send(mut w, mut a, .Key { key: .Escape })
+        assert !results_open(a.s, a.u)
     }
 }

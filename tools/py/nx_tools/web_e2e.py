@@ -93,7 +93,7 @@ def check_pan(page, check):
     x, y, w, h = page.evaluate(SLOT)
     # Framing leaves only a few percent of margin, and a point panned off screen drags the centre
     # the other way.
-    zoom_out = page.get_by_role("button", name="-", exact=True)
+    zoom_out = page.get_by_role("button", name="Zoom out", exact=True)
     for _ in range(2):
         map_changes(page, lambda: click(page, zoom_out))
         page.wait_for_timeout(1000)
@@ -166,6 +166,48 @@ def check_settings(page, check):
     page.wait_for_timeout(500)
 
 
+def check_lens(page, check, manifest):
+    """The lens list opens under its trigger, a pick changes the lens, and Escape or a press on the
+    map closes it without moving the camera."""
+    names = [lens["name"] for lens in manifest["descriptor"].get("lenses") or manifest["lenses"]]
+    first, other = names[0], names[-1]
+
+    def trigger(name):
+        return page.get_by_role("button", name=f"Lens {name}", exact=True)
+
+    row = page.get_by_role("button", name=other, exact=True)
+
+    def open_list(name):
+        click(page, trigger(name))
+        row.wait_for(state="attached", timeout=5000)
+
+    def closed(message):
+        page.wait_for_timeout(500)
+        check(row.count() == 0, message)
+
+    open_list(first)
+    page.wait_for_timeout(300)
+    page.screenshot(path=OUT / "e2e-lens.png")
+    click(page, row)
+    trigger(other).wait_for(state="attached", timeout=5000)
+    closed("the lens list stayed open after a pick")
+
+    open_list(other)
+    page.keyboard.press("Escape")
+    closed("Escape did not close the lens list")
+
+    open_list(other)
+    x, y, w, h = page.evaluate(SLOT)
+    page.mouse.move(x + w / 2, y + h / 2)
+    page.wait_for_timeout(300)
+    before = page.evaluate(PIXELS)
+    page.mouse.down()
+    page.mouse.move(x + w / 2 + 120, y + h / 2 + 40, steps=8)
+    page.mouse.up()
+    closed("a press on the map did not close the lens list")
+    check(page.evaluate(PIXELS) == before, "the press that closed the lens list moved the map")
+
+
 def check_shape(page, check):
     """The frame must keep the slot's aspect ratio, or the map is stretched."""
     slot, frame = page.evaluate(SLOT), page.evaluate(MAP)
@@ -213,6 +255,7 @@ def main():
         page.wait_for_timeout(2000)
         report["pan"] = check_pan(page, check)
         check_settings(page, check)
+        check_lens(page, check, manifest)
 
         # The HUD draws over the bottom left of the map, so a map canvas on top would hide it.
         corner = {"x": 0, "y": 720 - 140, "width": 260, "height": 140}
@@ -234,7 +277,7 @@ def main():
         # The camera flies to the neuron, which ends up in the middle of the now narrower map.
         page.wait_for_timeout(2000)
         x, y, w, h = page.evaluate(SLOT)
-        # The results list is over the map's top left corner, clear of the middle.
+        check(hit.count() == 0, "the results stayed open after a pick")
         before = set(page.evaluate(TEXTS))
         page.mouse.move(x + w / 2 - 30, y + h / 2)
         page.mouse.move(x + w / 2, y + h / 2)
@@ -252,7 +295,7 @@ def main():
         page.mouse.move(x + w / 2, y + h / 2)
         for label, action in [
             ("wheel", lambda: page.mouse.wheel(0, 120)),
-            ("zoom button", lambda: click(page, page.get_by_role("button", name="+", exact=True))),
+            ("zoom button", lambda: click(page, page.get_by_role("button", name="Zoom in", exact=True))),
         ]:
             try:
                 map_changes(page, action)
