@@ -16,6 +16,8 @@ pub struct Model {
     frame: nx.render.Frame,
     /// `app.rev` of the map in `frame`.
     frame_rev: u64,
+    /// The camera of the map in `frame`.
+    frame_cam: Option<nx.render.Camera>,
     /// `app.rev` the ui was last drawn from, to notice changes made between ui events.
     drawn_rev: u64,
     /// The map slot the last frame was asked for, in device pixels.
@@ -36,6 +38,7 @@ pub fn Model.new() -> Model {
         scene: nx.app.Scene {},
         frame: nx.render.Frame.new(),
         frame_rev: std.u64.MAX,
+        frame_cam: .None,
         drawn_rev: 0u64,
         slot_w: 0u32,
         slot_h: 0u32,
@@ -127,7 +130,9 @@ pub fn render_if_needed(mut m: Model, w: u32, h: u32) -> u32 {
     nx.render.render(mut m.frame, m.app.cam, m.scene.pts, m.scene.lines)
     m.frame_rev = m.app.rev
     // A zoom, pan or flight moves neurons under a pointer that stayed put.
-    if m.app.pointer is .Some((x, y)) { hover_under(mut m, x, y) }
+    let moved = resized || m.frame_cam != .Some(m.app.cam)
+    m.frame_cam = .Some(m.app.cam)
+    if moved && m.app.pointer is .Some((x, y)) { hover_under(mut m, x, y) }
     1u32
 }
 

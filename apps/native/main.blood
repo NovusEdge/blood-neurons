@@ -19,6 +19,8 @@ struct Screen {
     frame: nx.render.Frame,
     /// `State.rev` of the image on screen.
     drawn_rev: u64,
+    /// The camera of the image on screen.
+    drawn_cam: Option<nx.render.Camera>,
     times: Times,
 }
 
@@ -86,7 +88,7 @@ fn new_host(a: Args) -> Host {
 }
 
 fn new_screen() -> Screen {
-    Screen { scene: nx.app.Scene {}, frame: nx.render.Frame.new(), drawn_rev: std.u64.MAX, times: Times {} }
+    Screen { scene: nx.app.Scene {}, frame: nx.render.Frame.new(), drawn_rev: std.u64.MAX, drawn_cam: .None, times: Times {} }
 }
 
 /// The map slot of the open window in points, and the pixel size to render it at.
@@ -150,6 +152,9 @@ fn Screen.refresh(
     h.image = image
     h.u.points = sc.scene.pts.pos.len()
     sc.drawn_rev = h.s.rev
+    // A zoom, pan or flight moves neurons under a pointer that stayed put.
+    if resized || sc.drawn_cam != .Some(h.s.cam) { h.repick = true }
+    sc.drawn_cam = .Some(h.s.cam)
 
     sc.times.scene.push(built - start)
     if rebuilt { sc.times.rebuild.push(built - start) }
@@ -232,8 +237,6 @@ fn run_interactive(a: Args) -> u8 needs { std.tasks.Tasks, ui.WindowHost, nx.app
                 + screen.times.upload[screen.times.upload.len() - 1u64]
                 + view_ns
             h.u.fps = 1_000_000_000.0 / std.num.max(work, 1u64).to_f32()
-            // A zoom, pan or flight moves neurons under a pointer that stayed put.
-            h.repick = true
             r.invalidate(ui.app.MAIN)
         }
         if h.repick {
