@@ -36,6 +36,19 @@ pub enum ViewMsg {
     /// Swallows a key.
     Nothing
     ToggleSettings
+    /// Opens one of the top bar's lists, or closes it if it is the open one.
+    ToggleMenu { menu: Menu }
+    /// Closes whichever list is open, the search results included.
+    CloseMenu
+    /// Empties the search field and drops its results.
+    ClearField
+}
+
+@derive(Copy, Eq)
+pub enum Menu {
+    Closed
+    Packs
+    Lenses
 }
 
 pub struct UiState {
@@ -52,6 +65,9 @@ pub struct UiState {
     pan_mode: bool = false,
     /// Whether the settings flyout is open over the map.
     settings: bool = false,
+    menu: Menu = .Closed,
+    /// Whether the results of the last search were put away without clearing the search.
+    results_hidden: bool = false,
 }
 
 /// Where the map sits in a `vw` by `vh` window. The host renders a frame of this size.
@@ -96,7 +112,9 @@ pub fn to_commands(s: nx.app.State, u: UiState, m: ViewMsg) -> Vec<nx.app.Comman
             out.push(.FlyToNeuron { id })
             out.push(.Select { id: .Some(id) })
         }
-        .DragStart { .. } | .Draft { .. } | .ToggleHud | .PickDrag { .. } | .Nothing | .ToggleSettings => {},
+        .ClearField => out.push(.ClearSearch),
+        .DragStart { .. } | .Draft { .. } | .ToggleHud | .PickDrag { .. } | .Nothing | .ToggleSettings
+        | .ToggleMenu { .. } | .CloseMenu => {},
     }
     out
 }
@@ -111,10 +129,35 @@ pub fn track(mut u: UiState, m: ViewMsg) {
         .Drag { x, y } => u.drag_last = .Some((x, y)),
         .PickDrag { pan } => u.pan_mode = pan,
         .ToggleSettings => u.settings = !u.settings,
-        .Draft { text } => u.query_draft = text.clone(),
+        .Draft { text } => {
+            u.query_draft = text.clone()
+            u.menu = .Closed
+            u.results_hidden = false
+        }
         .ToggleHud => u.hud = !u.hud,
-        .Cmd { .. } | .Pointer { .. } | .Wheel { .. } | .Click | .PickModel { .. } | .PickNeuron { .. }
-        | .Recentre | .Nothing => {},
+        .ToggleMenu { menu } => {
+            u.menu = if u.menu == menu { .Closed } else { menu }
+            u.results_hidden = true
+        }
+        .CloseMenu => {
+            u.menu = .Closed
+            u.results_hidden = true
+        }
+        .ClearField => {
+            u.query_draft = ""
+            u.menu = .Closed
+        }
+        .PickModel { .. } => u.menu = .Closed,
+        .PickNeuron { .. } => u.results_hidden = true,
+        .Cmd { c } => match c {
+            .Search { .. } => {
+                u.menu = .Closed
+                u.results_hidden = false
+            }
+            .SetLens { .. } | .SetMode { .. } => u.menu = .Closed,
+            _ => {},
+        }
+        .Pointer { .. } | .Wheel { .. } | .Click | .Recentre | .Nothing => {},
     }
 }
 
@@ -162,26 +205,34 @@ pub fn draw(s: nx.app.State, u: UiState, map: MapSlot, mut v: ui.View<ViewMsg>) 
     v.key(.Char { ch: 'F' }, ui.Mods { shift: true }, .Recentre)
 
     let window = v.vp()
-    v.col("app", ui.Box { w: .Fill, h: .Fill }, |mut v| {
-        draw_topbar(s, u, mut v)
-        if s.phase is .Error { message } {
-            draw_error(message, s.pack_url, mut v)
-            return
-        }
-        let area = map_rect(s, u, window.w, window.h)
-        v.row("body", ui.Box { w: .Fill, h: .Fill }, |mut v| {
-            v.zstack_box(ui.Box { w: .Fixed { pt: area.w }, h: .Fixed { pt: area.h } }, |mut v| {
-                draw_map(map, area, mut v)
-                if s.phase is .NoPack { v.label("No model open") }
-                draw_tooltip(s, area, mut v)
-                draw_results(s, mut v)
-                if u.hud { draw_hud(s, u, mut v) }
-                // Last, so they are over everything else on the map.
-                if u.settings { draw_flyout(s, area, mut v) }
-                draw_rail(u, area, mut v)
-            })
-            if s.selected is .Some(id) { draw_panel(s, id, mut v) }
+    v.stack("app", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.col("page", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+            draw_page(s, u, map, window, mut v)
         })
+        draw_popover(s, u, window.w, mut v)
+        draw_bar_tip(mut v)
+    })
+}
+
+priv fn draw_page(s: nx.app.State, u: UiState, map: MapSlot, window: ui.Size, mut v: ui.View<ViewMsg>) {
+    draw_topbar(s, u, window.w, mut v)
+    if s.phase is .Error { message } {
+        draw_error(message, s.pack_url, mut v)
+        return
+    }
+    let area = map_rect(s, u, window.w, window.h)
+    v.row("body", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.zstack_box(ui.Box { w: .Fixed { pt: area.w }, h: .Fixed { pt: area.h } }, |mut v| {
+            draw_map(map, area, mut v)
+            if s.phase is .NoPack { v.label("No model open") }
+            draw_tooltip(s, area, mut v)
+            if u.hud { draw_hud(s, u, mut v) }
+            draw_zoom_bar(mut v)
+            // Last, so they are over everything else on the map.
+            if u.settings { draw_flyout(s, area, mut v) }
+            draw_rail(u, area, mut v)
+        })
+        if s.selected is .Some(id) { draw_panel(s, id, mut v) }
     })
 }
 

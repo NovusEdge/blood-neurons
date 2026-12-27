@@ -1,54 +1,299 @@
 namespace nx.view
 
-priv fn draw_topbar(s: nx.app.State, u: UiState, mut v: ui.View<ViewMsg>) {
-    let bar = surface_style(mut v)
-    let active = active_style(mut v)
-    v.row("topbar", ui.Box { w: .Fill, h: .Fixed { pt: TOPBAR_H }, gap: 6.0, align: .Center, style: bar }, |mut v| {
-        for i in 0..u.registry.len() {
-            let entry = "${u.registry[i].name} ${u.registry[i].variant}"
-            let style = if s.manifest is .Some(m) && m.descriptor_hash == u.registry[i].descriptor_hash {
-                active
-            } else {
-                ui.StyleId.none()
-            }
-            v.button_styled("model${i}", entry, style, .PickModel { i: i.to_u32() })
-        }
-        v.field("search", "Search tokens", u.query_draft, ui.FieldSpec { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 30.0 } },
-            |move text: str| -> ViewMsg { .Draft { text } })
-        v.on_key(.Enter, ui.Mods {}, .Cmd { c: nx.app.Command.Search { query: u.query_draft.clone() } })
-        // A single-line field leaves Up and Down to the window's pan keys, except on macOS.
-        v.on_key(.Up, ui.Mods {}, .Nothing)
-        v.on_key(.Down, ui.Mods {}, .Nothing)
-        if s.manifest is .Some(m) {
-            for i in 0..m.lenses.len() {
-                let style = if m.lenses[i].id == s.lens { active } else { ui.StyleId.none() }
-                v.button_styled("lens${i}", m.lenses[i].name, style,
-                    .Cmd { c: nx.app.Command.SetLens { lens: m.lenses[i].id } })
-            }
-        }
-        v.button_styled("plain", "Plain", if s.mode == .Plain { active } else { ui.StyleId.none() },
-            .Cmd { c: nx.app.Command.SetMode { mode: .Plain } })
-        v.button_styled("supported", "Supported", if s.mode == .Supported { active } else { ui.StyleId.none() },
-            .Cmd { c: nx.app.Command.SetMode { mode: .Supported } })
-        v.button("zoom_in", "+", .Cmd { c: zoom_step(true) })
-        v.button("zoom_out", "-", .Cmd { c: zoom_step(false) })
-        v.button_styled("hud", "HUD", if u.hud { active } else { ui.StyleId.none() }, .ToggleHud)
-        v.label(engine_status(s.engine))
+const BAR_PAD: f32 = 12.0
+const BAR_GAP: f32 = 8.0
+const SEARCH_W: f32 = 320.0
+const SEARCH_MIN_W: f32 = 180.0
+const SEARCH_H: f32 = 36.0
+const FIELD_INSET: f32 = 14.0
+const LENS_W: f32 = 176.0
+const SEG_W: f32 = 84.0
+const SEG_TRACK_W: f32 = 174.0
+/// The widest the pack trigger may take before the search field starts.
+const PACK_SPACE: f32 = 232.0
+/// The status pill and the HUD button, with their gaps.
+const RIGHT_SPACE: f32 = 176.0
+const HUD_BUTTON: f32 = 32.0
+const PILL_TEXT_W: f32 = 220.0
+
+/// Where the middle of the bar sits in a window `vw` wide. The popovers open under these, and
+/// there is no query for a laid-out rect during `draw`.
+@derive(Copy)
+struct BarLayout { search_x: f32, search_w: f32, lens_x: f32 }
+
+fn bar_layout(vw: f32) -> BarLayout {
+    let beside = LENS_W + SEG_TRACK_W + 2.0 * BAR_GAP
+    let room = vw - PACK_SPACE - beside - RIGHT_SPACE
+    let search_w = std.f32.clamp(room, SEARCH_MIN_W, SEARCH_W)
+    let search_x = std.f32.max((vw - search_w - beside) / 2.0, PACK_SPACE)
+    BarLayout { search_x, search_w, lens_x: search_x + search_w + BAR_GAP }
+}
+
+priv fn draw_topbar(s: nx.app.State, u: UiState, vw: f32, mut v: ui.View<ViewMsg>) {
+    let at = bar_layout(vw)
+    let fill = v.style(ui.Style { bg: .Some(rgb(BAR_RGB)) })
+    let open = popover_open(s, u)
+    v.col("topbar", ui.Box { w: .Fill, h: .Fixed { pt: TOPBAR_H }, style: fill }, |mut v| {
+        let row = ui.Box { w: .Fill, h: .Fixed { pt: TOPBAR_H - 1.0 }, align: .Center, pad: ui.Insets.xy(BAR_PAD, 0.0) }
+        v.row("controls", row, |mut v| {
+            v.row("left", ui.Box { w: .Fixed { pt: at.search_x - BAR_PAD }, h: .Fill, align: .Center }, |mut v| {
+                draw_pack_trigger(s, u, mut v)
+            })
+            close_on_press(open, mut v)
+            draw_search(s, u, at.search_w, mut v)
+            v.spacer("after_search", .Fixed { pt: BAR_GAP }, .Fill)
+            draw_lens_trigger(s, u, mut v)
+            v.spacer("after_lens", .Fixed { pt: BAR_GAP }, .Fill)
+            draw_modes(s, mut v)
+            v.row("right", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, gap: BAR_GAP }, |mut v| {
+                draw_engine_pill(s.engine, mut v)
+                draw_hud_button(u, mut v)
+            })
+            close_on_press(open, mut v)
+        })
+        hairline(mut v, "edge", .Fill)
     })
 }
 
-fn engine_status(e: nx.app.EngineState) -> str {
-    match e {
-        .None => "engine: none",
-        .Loading => "engine: connecting",
-        .Failed { message } => "engine: failed, $message",
-        .Connected { kind, fields, synthetic } => {
-            let how = match kind {
-                .Exact => "connected, exact",
-                .Marked => "connected, mismatch: ${std.text.join(fields, ", ")}",
-                .Blocked => "blocked: ${std.text.join(fields, ", ")}",
+/// The popovers' backdrop stops under the bar, so the bar's own empty stretches close them.
+priv fn close_on_press(open: bool, mut v: ui.View<ViewMsg>) {
+    if !open { return }
+    v.on_input(|move e| {
+        match e.kind {
+            .Down { .. } => ui.Reply<ViewMsg>.Send(.CloseMenu),
+            _ => ui.Reply<ViewMsg>.Pass,
+        }
+    })
+}
+
+/// The registry entry the open pack came from.
+fn current_pack(s: nx.app.State, u: UiState) -> Option<u64> {
+    let .Some(m) = s.manifest else { return .None }
+    for i in 0..u.registry.len() {
+        if u.registry[i].descriptor_hash == m.descriptor_hash { return .Some(i) }
+    }
+    .None
+}
+
+/// The first character of a model's name, for its mark.
+fn initial(name: str) -> str {
+    if name.is_empty() { return "" }
+    let end = 1u64
+    while end < name.len() && (name.byte(end) & 0xC0u8) == 0x80u8 { end += 1u64 }
+    "${name[0u64..end]}"
+}
+
+priv fn pack_mark(mut v: ui.View<ViewMsg>, name: str, current: bool) {
+    let fill = if current { rgb(ACCENT_RGB) } else { rgb(0xa1a1aau32) }
+    let tile = v.style(ui.Style { bg: .Some(fill), radius: 7.0 })
+    v.col("mark", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: tile }, |mut v| {
+        words(mut v, "initial", initial(name), 11.0, ui.FACE_SEMIBOLD, rgb(ON_ACCENT_RGB))
+    })
+}
+
+priv fn draw_pack_trigger(s: nx.app.State, u: UiState, mut v: ui.View<ViewMsg>) {
+    if u.registry.is_empty() { return }
+    let found = current_pack(s, u)
+    let (name, variant) = match found {
+        .Some(i) => (u.registry[i].name.clone(), u.registry[i].variant.clone()),
+        .None => ("Choose model", ""),
+    }
+    let open = u.menu == .Packs
+    let theme = ui.Theme.dark()
+    let text_w = v.measure_text(name, ui.Font.sized(BODY_PT, ui.FACE_MEDIUM))
+        + v.measure_text(variant, ui.Font.sized(SMALL_PT, ui.FACE_REGULAR))
+    // Padding, mark, chevron and three gaps.
+    let w = std.f32.min(text_w + 6.0 + 20.0 + 16.0 + 3.0 * 7.0 + 12.0, PACK_SPACE - BAR_PAD - BAR_GAP)
+    let face = ui.Box { gap: 7.0, pad: ui.Insets { left: 6.0, top: 0.0, right: 10.0, bottom: 0.0 } }
+    let accessible = if variant.is_empty() { name.clone() } else { "$name $variant" }
+    let _ = control(mut v, "packs", accessible, ui.Size { w, h: 32.0 }, trigger_skin(open), face,
+        .ToggleMenu { menu: .Packs },
+        |mut v| {
+            pack_mark(mut v, name, found.is_some())
+            words(mut v, "name", name, BODY_PT, ui.FACE_MEDIUM, theme.text)
+            if !variant.is_empty() { words(mut v, "variant", variant, SMALL_PT, ui.FACE_REGULAR, theme.muted) }
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            icon16(mut v, "chevron", theme.muted, if open { chevron_up } else { chevron_down })
+        })
+}
+
+/// designme's search input: icon, field and clear button in one box. The results open under it.
+priv fn draw_search(s: nx.app.State, u: UiState, w: f32, mut v: ui.View<ViewMsg>) {
+    let theme = ui.Theme.dark()
+    let box_id = v.scope_id().child("search_box")
+    let hovered = v.hover_within(box_id)
+    let edge = if hovered || popover_open(s, u) && u.menu == .Closed { EDGE_STRONG_RGB } else { EDGE_RGB }
+    let frame = v.style(ui.Style {
+        bg: .Some(rgb(FLOAT_RGB)),
+        border: .Some(rgb(edge)),
+        border_w: 1.0,
+        radius: 10.0,
+        // The keyboard ring goes round the whole box, not only the field in it.
+        focus_for: box_id.child("slot").child("search"),
+    })
+    let bar = ui.Box {
+        w: .Fixed { pt: w },
+        h: .Fixed { pt: SEARCH_H },
+        align: .Center,
+        style: frame,
+        pad: ui.Insets { left: 12.0, top: 0.0, right: 6.0, bottom: 0.0 },
+    }
+    v.row("search_box", bar, |mut v| {
+        icon16(mut v, "glass", theme.muted, search_icon)
+        let clearable = !u.query_draft.is_empty() || !s.query.is_empty()
+        // Padding, icon and the clear button.
+        let text_w = w - 12.0 - 16.0 - 6.0 - (if clearable { 24.0 } else { 0.0 })
+        v.stack("slot", ui.Box.fixed(text_w, SEARCH_H - 4.0), |mut v| {
+            if u.query_draft.is_empty() {
+                // Where the field itself starts its text.
+                let inset = ui.Insets { left: FIELD_INSET, top: 0.0, right: 0.0, bottom: 0.0 }
+                v.row("placeholder", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: inset }, |mut v| {
+                    words(mut v, "text", "Search tokens", 13.5, ui.FACE_REGULAR, theme.muted)
+                })
             }
-            if synthetic { "engine: $how (recorded)" } else { "engine: $how" }
+            let input = v.style(ui.Style {
+                bg: .Some(ui.Color.clear()),
+                // Native paints the field's label in it while empty, in this ink, and the web
+                // paints nothing. Cleared, the placeholder above is the only one on both.
+                color: .Some(if u.query_draft.is_empty() { ui.Color.clear() } else { theme.text }),
+                caret_ink: .Some(rgb(ACCENT_RGB)),
+                font: ui.Font.sized(13.5, ui.FACE_REGULAR),
+                radius: 10.0,
+            })
+            let spec = ui.FieldSpec { w: .Fixed { pt: text_w }, h: .Fixed { pt: SEARCH_H - 4.0 }, style: input }
+            v.field("search", "Search tokens", u.query_draft, spec, |move text: str| -> ViewMsg { .Draft { text } })
+            v.on_key(.Enter, ui.Mods {}, .Cmd { c: nx.app.Command.Search { query: u.query_draft.clone() } })
+            // A single-line field leaves Up and Down to the window's pan keys, except on macOS.
+            v.on_key(.Up, ui.Mods {}, .Nothing)
+            v.on_key(.Down, ui.Mods {}, .Nothing)
+        })
+        if clearable {
+            let _ = control(mut v, "clear", "Clear search", ui.Size { w: 24.0, h: 24.0 }, icon_skin(false),
+                ui.Box { justify: .Center }, .ClearField,
+                |mut v| { icon16(mut v, "cross", theme.muted, cross_icon) })
+        }
+    })
+}
+
+priv fn draw_lens_trigger(s: nx.app.State, u: UiState, mut v: ui.View<ViewMsg>) {
+    let .Some(m) = s.manifest else {
+        v.spacer("no_lens", .Fixed { pt: LENS_W }, .Fill)
+        return
+    }
+    let name = lens_name(m, s.lens)
+    let open = u.menu == .Lenses
+    let theme = ui.Theme.dark()
+    let face = ui.Box { gap: 7.0, pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0, bottom: 0.0 } }
+    let _ = control(mut v, "lenses", "Lens $name", ui.Size { w: LENS_W, h: 32.0 }, trigger_skin(open), face,
+        .ToggleMenu { menu: .Lenses },
+        |mut v| {
+            words(mut v, "label", "Lens", SMALL_PT, ui.FACE_REGULAR, theme.muted)
+            words_in(mut v, "name", name, LENS_W - 14.0 - 10.0 - 26.0 - 16.0 - 2.0 * 7.0, BODY_PT, theme.text)
+            v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+            icon16(mut v, "chevron", theme.muted, if open { chevron_up } else { chevron_down })
+        })
+}
+
+/// designme's segmented control, its knob in the rail's selected tint.
+priv fn draw_modes(s: nx.app.State, mut v: ui.View<ViewMsg>) {
+    let supported = s.mode == .Supported
+    v.zstack_box(ui.Box.fixed(SEG_TRACK_W, SEARCH_H), |mut v| {
+        let track = v.style(ui.Style { bg: .Some(rgb(FLOAT_RGB)), radius: SEARCH_H / 2.0 })
+        v.rect("track", ui.Box { w: .Fill, h: .Fill, style: track })
+        v.row("slide", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(3.0) }, |mut v| {
+            v.spacer("knob_at", .Fixed { pt: if supported { SEG_W } else { 0.0 } }, .Fill)
+            v.spring_size()
+            let knob = v.style(ui.Style {
+                bg: .Some(ui.Color.over_srgb(rgb(FLOAT_RGB), rgb(ACCENT_RGB), 0.22)),
+                radius: 15.0,
+            })
+            v.rect("knob", ui.Box { w: .Fixed { pt: SEG_W }, h: .Fill, style: knob })
+        })
+        v.row("options", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(3.0) }, |mut v| {
+            segment(mut v, "plain", "Plain", !supported, .Cmd { c: nx.app.Command.SetMode { mode: .Plain } })
+            segment(mut v, "supported", "Supported", supported, .Cmd { c: nx.app.Command.SetMode { mode: .Supported } })
+        })
+    })
+}
+
+priv fn segment(mut v: ui.View<ViewMsg>, key: str, name: str, on: bool, move msg: ViewMsg) {
+    let theme = ui.Theme.dark()
+    let hovered = v.hover_within(v.scope_id().child(key))
+    let ink = if on { rgb(ACCENT_RGB) } else if hovered { theme.text } else { theme.muted }
+    let white = ui.Color.from_rgb(WHITE_RGB, 1.0)
+    let skin = ui.Style {
+        radius: 15.0,
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(white.with_alpha(0.04)),
+        pressed_bg: .Some(white.with_alpha(0.12)),
+    }
+    let _ = control(mut v, key, name, ui.Size { w: SEG_W, h: SEARCH_H - 6.0 }, skin, ui.Box { justify: .Center }, msg,
+        |mut v| {
+            words(mut v, "name", name, BODY_PT, ui.FACE_MEDIUM, ink)
+            if on { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+        })
+}
+
+fn engine_status(e: nx.app.EngineState) -> (str, u32) {
+    let quiet = 0x52525bu32
+    let good = 0x4ade80u32
+    let warn = 0xfbbf24u32
+    let bad = 0xf87171u32
+    match e {
+        .None => ("No engine", quiet),
+        .Loading => ("Connecting engine", warn),
+        .Failed { message } => ("Engine failed: $message", bad),
+        .Connected { kind, fields, synthetic } => {
+            let (how, dot) = match kind {
+                .Exact => ("Engine exact", good),
+                .Marked => ("Engine mismatch: ${std.text.join(fields, ", ")}", warn),
+                .Blocked => ("Engine blocked: ${std.text.join(fields, ", ")}", bad),
+            }
+            (if synthetic { "$how (recorded)" } else { how }, dot)
         }
     }
+}
+
+/// designme's status pill. It reports and takes no input.
+priv fn draw_engine_pill(e: nx.app.EngineState, mut v: ui.View<ViewMsg>) {
+    let (text, dot) = engine_status(e)
+    let theme = ui.Theme.dark()
+    let ink = if e is .None { theme.muted } else { theme.text }
+    let text_w = std.f32.min(v.measure_text(text, ui.Font.sized(BODY_PT, ui.FACE_REGULAR)) + 4.0, PILL_TEXT_W)
+    let pill = v.style(ui.Style { border: .Some(rgb(EDGE_RGB)), border_w: 1.0, radius: 16.0 })
+    let frame = ui.Box {
+        w: .Hug,
+        h: .Fixed { pt: 32.0 },
+        gap: 8.0,
+        align: .Center,
+        style: pill,
+        pad: ui.Insets.xy(12.0, 0.0),
+    }
+    v.row("engine", frame, |mut v| {
+        let mark = v.style(ui.Style { bg: .Some(rgb(dot)), radius: 4.0 })
+        v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: mark })
+        words_in(mut v, "status", text, text_w, BODY_PT, ink)
+    })
+}
+
+priv fn draw_hud_button(u: UiState, mut v: ui.View<ViewMsg>) {
+    let theme = ui.Theme.dark()
+    let hovered = v.hover_within(v.scope_id().child("hud"))
+    let ink = if u.hud { rgb(ACCENT_RGB) } else if hovered { theme.text } else { theme.muted }
+    let _ = control(mut v, "hud", "HUD", ui.Size { w: HUD_BUTTON, h: HUD_BUTTON }, icon_skin(u.hud),
+        ui.Box { justify: .Center }, .ToggleHud,
+        |mut v| {
+            icon16(mut v, "bars", ink, hud_icon)
+            if u.hud { v.describe(ui.SELECTABLE | ui.SELECTED, "") }
+        })
+}
+
+/// The HUD button's tooltip, under it at the window's right edge.
+priv fn draw_bar_tip(mut v: ui.View<ViewMsg>) {
+    let hud = ui.key("app").child("page").child("topbar").child("controls").child("right").child("hud")
+    if !v.hover_within(hud) { return }
+    let at = ui.Insets { left: 0.0, top: TOPBAR_H - 2.0, right: BAR_PAD - 4.0, bottom: 0.0 }
+    v.col("bar_tip_at", ui.Box { w: .Fill, h: .Fill, align: .End, pad: at }, |mut v| {
+        tip_box(mut v, "bar_tip", "Performance HUD")
+    })
 }

@@ -1,0 +1,171 @@
+namespace nx.view
+
+// What the top bar, its popovers and the zoom bar are built from. Sizes follow designme's
+// Blueprint components (MIT); colours are the tool rail's, so the chrome around the map matches.
+
+const BAR_RGB: u32 = 0x18181bu32
+const FLOAT_RGB: u32 = 0x27272au32
+const EDGE_RGB: u32 = 0x3f3f46u32
+const EDGE_STRONG_RGB: u32 = 0x71717au32
+const WHITE_RGB: u32 = 0xffffffu32
+/// The lettering on an accent fill.
+const ON_ACCENT_RGB: u32 = 0x161616u32
+
+const BODY_PT: f32 = 13.0
+const SMALL_PT: f32 = 12.0
+
+priv fn rgb(value: u32) -> ui.Color { ui.Color.from_rgb(value, 1.0) }
+
+/// An opaque fill `alpha` of the way from `base` to white, for hover and press.
+priv fn lifted(base: u32, alpha: f32) -> ui.Color { ui.Color.over_srgb(rgb(base), rgb(WHITE_RGB), alpha) }
+
+priv fn words(
+    mut v: ui.View<ViewMsg>,
+    key: str,
+    text: str,
+    size: f32,
+    face: u8,
+    ink: ui.Color,
+) {
+    let style = v.style(ui.Style { color: .Some(ink), font: ui.Font.sized(size, face) })
+    v.text(key, text, style)
+}
+
+/// Words cut with an ellipsis at `w` points. The toolkit has no truncation of its own.
+priv fn words_in(mut v: ui.View<ViewMsg>, key: str, text: str, w: f32, size: f32, ink: ui.Color) {
+    let font = ui.Font.sized(size, ui.FACE_REGULAR)
+    if v.measure_text(text, font) <= w { return words(mut v, key, text, size, ui.FACE_REGULAR, ink) }
+    let end = text.len()
+    let cut = text.clone()
+    while end > 0u64 && v.measure_text(cut, font) > w {
+        end -= 1u64
+        while end > 0u64 && (text.byte(end) & 0xC0u8) == 0x80u8 { end -= 1u64 }
+        cut = "${text[0u64..end]}…"
+    }
+    words(mut v, key, cut, size, ui.FACE_REGULAR, ink)
+}
+
+/// A button with its face drawn over it, centred vertically. `name` is only the button's
+/// accessible name. Returns true while the pointer is over it.
+priv fn control(
+    mut v: ui.View<ViewMsg>,
+    key: str,
+    name: str,
+    size: ui.Size,
+    skin: ui.Style,
+    face_box: ui.Box,
+    move msg: ViewMsg,
+    face: |mut ui.View<ViewMsg>| -> (),
+) -> bool {
+    let hovered = v.hover_within(v.scope_id().child(key))
+    let hit = v.style(ui.Style { color: .Some(ui.Color.clear()), ..skin })
+    v.col(key, ui.Box.fixed(size.w, size.h), |mut v| {
+        v.zstack_box(ui.Box.fixed(size.w, size.h), |mut v| {
+            v.button_box("hit", name, .Fixed { pt: size.w }, .Fixed { pt: size.h }, hit, msg)
+            v.row("face", ui.Box { align: .Center, h: .Fill, ..face_box }, face)
+        })
+    })
+    hovered
+}
+
+/// designme's model picker trigger: a hairline pill that lifts under the pointer.
+priv fn trigger_skin(open: bool) -> ui.Style {
+    ui.Style {
+        radius: 16.0,
+        bg: .Some(if open { lifted(FLOAT_RGB, 0.06) } else { rgb(FLOAT_RGB) }),
+        hover_bg: .Some(lifted(FLOAT_RGB, 0.06)),
+        pressed_bg: .Some(lifted(FLOAT_RGB, 0.12)),
+        border: .Some(rgb(if open { EDGE_STRONG_RGB } else { EDGE_RGB })),
+        hover_border: .Some(rgb(EDGE_STRONG_RGB)),
+        pressed_border: .Some(rgb(ACCENT_RGB)),
+        border_w: 1.0,
+    }
+}
+
+/// A round icon button: clear until the pointer is on it, tinted with the accent while `on`.
+priv fn icon_skin(on: bool) -> ui.Style {
+    let accent = ui.Color.from_rgb(ACCENT_RGB, 1.0)
+    let white = ui.Color.from_rgb(WHITE_RGB, 1.0)
+    ui.Style {
+        radius: 16.0,
+        bg: .Some(if on { accent.with_alpha(0.12) } else { ui.Color.clear() }),
+        hover_bg: .Some(if on { accent.with_alpha(0.18) } else { white.with_alpha(0.06) }),
+        pressed_bg: .Some(if on { accent.with_alpha(0.26) } else { white.with_alpha(0.12) }),
+    }
+}
+
+/// A row of a popover list.
+priv fn row_skin(radius: f32) -> ui.Style {
+    let white = ui.Color.from_rgb(WHITE_RGB, 1.0)
+    ui.Style {
+        radius,
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(white.with_alpha(0.06)),
+        pressed_bg: .Some(white.with_alpha(0.12)),
+    }
+}
+
+priv fn hairline(mut v: ui.View<ViewMsg>, key: str, w: ui.Sizing) {
+    let line = v.style(ui.Style { bg: .Some(rgb(EDGE_RGB)) })
+    v.rect(key, ui.Box { w, h: .Fixed { pt: 1.0 }, style: line })
+}
+
+/// The one tooltip look, for the rail, the bar and the zoom bar.
+priv fn tip_box(mut v: ui.View<ViewMsg>, key: str, text: str) {
+    let frame = floating_style(mut v, FLOAT_RGB, 8.0, 7.0)
+    v.col(key, ui.Box { w: .Hug, style: frame }, |mut v| {
+        words(mut v, "text", text, SMALL_PT, ui.FACE_REGULAR, ui.Theme.dark().text)
+    })
+}
+
+/// An icon drawn in a 16 point box.
+priv fn icon16(
+    mut v: ui.View<ViewMsg>,
+    key: str,
+    ink: ui.Color,
+    paint: fn(mut ui.canvas.Ctx, ui.canvas.StrokeStyle),
+) {
+    let stroke = ui.canvas.StrokeStyle { width: 1.5, ink }
+    v.canvas(key, ui.Size { w: 16.0, h: 16.0 }, |mut c: ui.canvas.Ctx, _t: ui.Time| { paint(mut c, stroke) })
+}
+
+priv fn search_icon(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    c.arc(ui.canvas.Pt.new(7.0, 7.0), 4.5, 0.0, 6.2832, st)
+    line(mut c, 10.3, 10.3, 14.0, 14.0, st)
+}
+
+priv fn cross_icon(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    line(mut c, 4.5, 4.5, 11.5, 11.5, st)
+    line(mut c, 11.5, 4.5, 4.5, 11.5, st)
+}
+
+priv fn chevron_down(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    line(mut c, 4.5, 6.5, 8.0, 10.0, st)
+    line(mut c, 8.0, 10.0, 11.5, 6.5, st)
+}
+
+priv fn chevron_up(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    line(mut c, 4.5, 9.5, 8.0, 6.0, st)
+    line(mut c, 8.0, 6.0, 11.5, 9.5, st)
+}
+
+priv fn check_icon(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    line(mut c, 3.5, 8.5, 6.5, 11.5, st)
+    line(mut c, 6.5, 11.5, 12.5, 4.5, st)
+}
+
+/// A panel with lines of readout, for the HUD.
+priv fn hud_icon(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    line(mut c, 3.5, 13.0, 3.5, 9.0, st)
+    line(mut c, 8.0, 13.0, 8.0, 3.0, st)
+    line(mut c, 12.5, 13.0, 12.5, 6.5, st)
+}
+
+priv fn minus_icon(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    line(mut c, 3.5, 8.0, 12.5, 8.0, st)
+}
+
+priv fn plus_icon(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    line(mut c, 3.5, 8.0, 12.5, 8.0, st)
+    line(mut c, 8.0, 3.5, 8.0, 12.5, st)
+}

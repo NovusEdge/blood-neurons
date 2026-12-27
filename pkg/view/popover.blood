@@ -1,0 +1,155 @@
+namespace nx.view
+
+// The pack list, the lens list and the search results. Each opens under its control, over a
+// backdrop that covers everything below the bar, so a press outside closes it and never reaches
+// the map.
+
+const POPOVER_TOP: f32 = TOPBAR_H - 2.0
+const PACKS_W: f32 = 280.0
+const POPOVER_PAD: f32 = 6.0
+const RESULTS_H: f32 = 340.0
+const RESULT_ROW_H: f32 = 30.0
+const RESULT_ROWS: u64 = 50u64
+const TIER_W: f32 = 62.0
+
+fn popover_open(s: nx.app.State, u: UiState) -> bool {
+    u.menu != .Closed || results_open(s, u)
+}
+
+fn results_open(s: nx.app.State, u: UiState) -> bool {
+    u.menu == .Closed && !u.results_hidden && !s.query.is_empty() && s.manifest.is_some()
+}
+
+priv fn draw_popover(s: nx.app.State, u: UiState, vw: f32, mut v: ui.View<ViewMsg>) {
+    if !popover_open(s, u) { return }
+    v.key(.Escape, ui.Mods {}, .CloseMenu)
+    let at = bar_layout(vw)
+    v.col("popover_at", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.spacer("bar", .Fixed { pt: 0.0 }, .Fixed { pt: TOPBAR_H })
+        let layer = v.style(ui.Style { overlay: true })
+        v.zstack_box(ui.Box { w: .Fill, h: .Fill, style: layer }, |mut v| {
+            let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+            v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: clear })
+            v.on_click(.CloseMenu)
+            v.decorative()
+        })
+    })
+    let (x, w) = match u.menu {
+        .Packs => (BAR_PAD, PACKS_W),
+        .Lenses => (at.lens_x, LENS_W + 24.0),
+        .Closed => (at.search_x, at.search_w),
+    }
+    let place = ui.Insets { left: x, top: POPOVER_TOP, right: 0.0, bottom: 0.0 }
+    v.col("panel_at", ui.Box { w: .Fill, h: .Fill, pad: place }, |mut v| {
+        let radius = if u.menu == .Closed { 10.0 } else { 18.0 }
+        let frame = v.style(ui.Style {
+            overlay: true,
+            bg: .Some(rgb(FLOAT_RGB)),
+            border: .Some(rgb(EDGE_RGB)),
+            border_w: 1.0,
+            radius,
+            pad: ui.Insets.all(POPOVER_PAD),
+            shadow_blur: 32.0,
+            shadow_dy: 16.0,
+            shadow_alpha: 0.6,
+        })
+        v.col("panel", ui.Box { w: .Fixed { pt: w }, gap: 2.0, style: frame }, |mut v| {
+            let inner = w - 2.0 * POPOVER_PAD
+            match u.menu {
+                .Packs => draw_pack_rows(s, u, inner, mut v),
+                .Lenses => draw_lens_rows(s, inner, mut v),
+                .Closed => draw_result_rows(s, inner, mut v),
+            }
+        })
+        swallow_pointer(mut v)
+    })
+}
+
+priv fn heading(mut v: ui.View<ViewMsg>, text: str) {
+    v.row("heading", ui.Box { pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 4.0 } }, |mut v| {
+        words(mut v, "text", text, 11.5, ui.FACE_REGULAR, ui.Theme.dark().muted)
+    })
+}
+
+/// A tick at the row's right end, or its width in space.
+priv fn tick(mut v: ui.View<ViewMsg>, on: bool) {
+    v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+    if on {
+        icon16(mut v, "tick", rgb(ACCENT_RGB), check_icon)
+        v.describe(ui.SELECTABLE | ui.SELECTED, "")
+    } else {
+        v.spacer("no_tick", .Fixed { pt: 16.0 }, .Fixed { pt: 16.0 })
+    }
+}
+
+priv fn draw_pack_rows(s: nx.app.State, u: UiState, w: f32, mut v: ui.View<ViewMsg>) {
+    heading(mut v, "Model")
+    let current = current_pack(s, u)
+    let theme = ui.Theme.dark()
+    for i in 0..u.registry.len() {
+        let entry = u.registry[i]
+        let on = current is .Some(found) && found == i
+        let face = ui.Box { gap: 10.0, pad: ui.Insets.xy(10.0, 0.0) }
+        let _ = control(mut v, "pack$i", "${entry.name} ${entry.variant}", ui.Size { w, h: 46.0 }, row_skin(12.0), face,
+            .PickModel { i: i.to_u32() },
+            |mut v| {
+                pack_mark(mut v, entry.name, on)
+                v.col("about", ui.Box { w: .Hug, gap: 3.0 }, |mut v| {
+                    words(mut v, "name", entry.name, BODY_PT, ui.FACE_MEDIUM, theme.text)
+                    let detail = "${entry.variant}, ${entry.neurons} neurons"
+                    words(mut v, "detail", detail, SMALL_PT, ui.FACE_REGULAR, theme.muted)
+                })
+                tick(mut v, on)
+            })
+    }
+}
+
+priv fn draw_lens_rows(s: nx.app.State, w: f32, mut v: ui.View<ViewMsg>) {
+    let .Some(m) = s.manifest else { return }
+    heading(mut v, "Lens")
+    for i in 0..m.lenses.len() {
+        let id = m.lenses[i].id
+        let face = ui.Box { gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }
+        let _ = control(mut v, "lens$i", m.lenses[i].name, ui.Size { w, h: 34.0 }, row_skin(12.0), face,
+            .Cmd { c: nx.app.Command.SetLens { lens: id } },
+            |mut v| {
+                words(mut v, "name", m.lenses[i].name, BODY_PT, ui.FACE_REGULAR, ui.Theme.dark().text)
+                tick(mut v, id == s.lens)
+            })
+    }
+}
+
+priv fn tier_name(t: nx.search.Tier) -> str {
+    match t {
+        .Exact => "exact",
+        .Prefix => "prefix",
+        .Substring => "substring",
+    }
+}
+
+priv fn draw_result_rows(s: nx.app.State, w: f32, mut v: ui.View<ViewMsg>) {
+    let .Some(m) = s.manifest else { return }
+    if s.search_wait { return heading(mut v, "Searching") }
+    if s.hits.is_empty() { return heading(mut v, "No matches") }
+    heading(mut v, "Results")
+    let theme = ui.Theme.dark()
+    let count = std.num.min(s.hits.len(), RESULT_ROWS)
+    v.scroll("results", ui.Box { w: .Fill, max_h: RESULTS_H, gap: 2.0 }, |mut v| {
+        for i in 0..count {
+            let id = s.hits[i]
+            let label = m.descriptor.label(id)
+            let tier = tier_name(s.hit_tiers[i])
+            let token = shown_token(s, s.search_tokens[i])
+            let face = ui.Box { gap: 10.0, pad: ui.Insets.xy(8.0, 0.0) }
+            let _ = control(mut v, "hit$i", "$label  $tier  $token", ui.Size { w, h: RESULT_ROW_H }, row_skin(6.0), face,
+                .PickNeuron { id },
+                |mut v| {
+                    words(mut v, "neuron", label, BODY_PT, ui.FACE_MONO, theme.text)
+                    let label_w = v.measure_text(label, ui.Font.sized(BODY_PT, ui.FACE_MONO))
+                    words_in(mut v, "token", token, std.f32.max(w - label_w - TIER_W - 36.0, 0.0), BODY_PT, rgb(ACCENT_RGB))
+                    v.spacer("push", .Fill, .Fixed { pt: 1.0 })
+                    words(mut v, "tier", tier, SMALL_PT, ui.FACE_REGULAR, theme.muted)
+                })
+        }
+    })
+}
