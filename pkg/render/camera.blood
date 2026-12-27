@@ -78,6 +78,9 @@ pub fn yaw_step(from: f32, to: f32) -> f32 {
 }
 
 pub fn Camera.lerp(a: Camera, b: Camera, t: f32) -> Camera {
+    let turn = yaw_step(a.yaw, b.yaw)
+    // `b.yaw` itself when nothing wrapped: a.yaw + (b.yaw - a.yaw) can round one bit off it.
+    let yaw_goal = if turn == b.yaw - a.yaw { b.yaw } else { a.yaw + turn }
     Camera {
         target: Vec3 {
             x: mix(a.target.x, b.target.x, t),
@@ -85,7 +88,7 @@ pub fn Camera.lerp(a: Camera, b: Camera, t: f32) -> Camera {
             z: mix(a.target.z, b.target.z, t),
         },
         distance: mix(a.distance, b.distance, t),
-        yaw: mix(a.yaw, a.yaw + yaw_step(a.yaw, b.yaw), t),
+        yaw: mix(a.yaw, yaw_goal, t),
         pitch: mix(a.pitch, b.pitch, t),
         fov_deg: mix(a.fov_deg, b.fov_deg, t),
     }

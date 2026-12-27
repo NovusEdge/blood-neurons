@@ -1,4 +1,4 @@
-# App pack format, `nx.pack` version 1
+# App pack format, `nx.pack` version 2
 
 The app pack is the compact, quantized form of one canonical dataset, read natively from disk and streamed from a CDN on the web. The packer writes it and the app reads it. `tools/py/nx_tools/pack_ref.py` is the reference writer, reader and validator, and `tools/py/nx_tools/pack_from_dataset.py` the reference packer. Where this document and that code disagree, this document is wrong or the code is wrong, and the disagreement must be resolved in both.
 
@@ -33,7 +33,7 @@ A published pack is immutable under its URL prefix: a re-pack is published under
 | Member | Type | Meaning |
 |---|---|---|
 | `format` | str | `"nx.pack"` |
-| `version` | int | 1 |
+| `version` | int | 2 |
 | `min_reader` | int | lowest reader version that can read this pack |
 | `descriptor` | object | the model descriptor, as in `specs/descriptor.md`, with its `meta.hash`, which is required |
 | `descriptor_hash` | str | SHA-256 of the canonical JSON of the descriptor without `meta.hash` |
@@ -43,7 +43,7 @@ A published pack is immutable under its URL prefix: a re-pack is published under
 | `stats` | array of str | stat names in ascending UTF-8 byte order; the index is the stat id. It lists every stat name in the dataset's `stats` shards |
 | `enums` | object | stat name to array of str; the stat's value is an index into the array |
 | `vocab` | object | ints `local_count` and `block` |
-| `index` | object | int `block` |
+| `index` | object | array of int `firsts`: the first local id of each `token_index` block, ascending from 0 and below `vocab.local_count`; empty only when that is 0 |
 | `segments` | array | `{"path": str, "size": int, "sha256": str}`, in segment order |
 | `chunks` | array | chunk entries, see below |
 | `sources` | array | `{"name": str, "revision": str, "licence": str}` |
@@ -200,7 +200,7 @@ The local vocabulary is every token id referenced by any lens row, sorted by tok
 
 ### `token_index`
 
-Block boundaries follow the rule of `vocab_block`, with `index.block`.
+Posting lists are very uneven, so blocks are closed by size, not by token count. A packer walks the local ids in order and counts 6 bytes a posting and 4 a token; a token that would take the block past the target starts a new one, and a block always takes at least one token. The target is the packer's choice (512 KiB by default). `index.firsts` lists each block's first local id, and a reader finds the block of a token as the last one whose first id is not above it.
 
 | Column | Dtype | Length | Meaning |
 |---|---|---|---|
@@ -214,7 +214,7 @@ There is one posting per lens row. The postings of a token are sorted by lens, t
 
 ## Derivation from `nx.dataset/1`
 
-A packer derives the pack from a canonical dataset (`specs/dataset.md`) by these rules. All real arithmetic is IEEE 754 binary64 with the operations in the order written. Inputs stored as float32 are widened first. Two conforming packers therefore produce the same raw chunk bytes from one dataset when they choose the same block sizes.
+A packer derives the pack from a canonical dataset (`specs/dataset.md`) by these rules. All real arithmetic is IEEE 754 binary64 with the operations in the order written. Inputs stored as float32 are widened first. Two conforming packers therefore produce the same raw chunk bytes from one dataset when they choose the same block sizes and index target.
 
 - **Default lens:** the lowest-id lens whose `kind` is `steer`, else the lowest lens id.
 - **`tok`:** the default lens's rows of poles 0 and 1, the first K by rank. Rows of pole 255 are left out of the map tier.
@@ -242,7 +242,7 @@ A packer derives the pack from a canonical dataset (`specs/dataset.md`) by these
 
 ## Reader rules
 
-- Refuse a pack whose `format` is not `nx.pack`, or whose `min_reader` is above the reader's version (1), and show nothing of it.
+- Refuse a pack whose `format` is not `nx.pack`, or whose `min_reader` is above the reader's version (2), and show nothing of it. A version 1 pack has no `index.firsts` and is refused as damaged.
 - Refuse a manifest that does not parse, or whose `descriptor_hash` does not match its descriptor.
 - Ignore unknown manifest members.
 - Refuse an unknown chunk kind only when the app asks for such a chunk.
@@ -257,11 +257,11 @@ cd tools/py && uv run python -m nx_tools.validate_pack <pack dir>
 
 It prints one line per failure and exits 1, or prints a size table per tier and exits 0. It checks the manifest's canonical form and version members, `default_lens`, the order of `lenses` and `stats`, the descriptor and its hashes, every segment's size and hash, chunk order and placement, every chunk's hash, codec, header and kind, the columns, dtypes and lengths above, id ranges, block coverage, pad weights, the number and order of `top_id`, the order of LOD cells and detail rows, link direction against neuron ids, and the order of each token's postings. It does not recompute derived values (brightness, level of detail, quantized weights) from a dataset.
 
-`specs/fixtures/pack/` holds `tiny_none` and `tiny_zstd`, built by the reference packer from `specs/fixtures/dataset/tiny` with `vocab.block` 8, `index.block` 8 and 4 neurons per detail block, and `bad/`, one defect each. A packer under test compares raw chunks (codec `none`), because zstd output differs between implementations.
+`specs/fixtures/pack/` holds `tiny_none` and `tiny_zstd`, built by the reference packer from `specs/fixtures/dataset/tiny` with `vocab.block` 8, an index target of 160 bytes and 4 neurons per detail block, and `bad/`, one defect each. A packer under test compares raw chunks (codec `none`), because zstd output differs between implementations.
 
 | Variant | Defect | Validator output contains |
 |---|---|---|
-| `min_reader_2` | `min_reader` is 2 | `min_reader` |
+| `min_reader_3` | `min_reader` is 3 | `min_reader` |
 | `truncated_manifest` | manifest cut at half its length | `manifest` |
 | `flipped_chunk` | one byte flipped in the first map chunk | `sha256` |
 | `unknown_dtype` | a column with dtype 11, all hashes recomputed | `dtype` |

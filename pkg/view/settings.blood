@@ -38,6 +38,13 @@ priv fn draw_settings(s: nx.app.State, max_h: f32, mut v: ui.View<ViewMsg>) {
         })
 
         v.button("reset_look", "Reset to defaults", .Cmd { c: nx.app.Command.ResetLook })
+
+        // The credits NOTICE asks to be shown; the licence texts are in that file.
+        v.label("About")
+        v.label("Neuron catalog: bubskee, Apache-2.0")
+        v.label("neuron-explorer caches: lyramakesmusic, MIT")
+        v.label("Tokenizer: Qwen, Alibaba Cloud, Apache-2.0")
+        v.label("Blood and its UI: Anomaly, MIT")
     })
 }
 

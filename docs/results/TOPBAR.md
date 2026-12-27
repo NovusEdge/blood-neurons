@@ -45,5 +45,5 @@ The font is pkg/ui's (the system sans-serif). Result neuron ids use its mono fac
 
 ## Delivered
 
-- Preview on `nx-d2`: https://8080-ncwnnjqw2rdpk02k.daytonaproxy01.eu, now serving `/work/wt/topbar` with `NX_PACKS_DIR=/work/packs`.
+- The nx-d2 preview (URL given to the owner directly), now serving `/work/wt/topbar` with `NX_PACKS_DIR=/work/packs`.
 - Native: `out/native/nx-native` and `nx-native.tgz` in the main checkout, binary SHA-256 `2f08180423e7a32c77751a8c874edcbe724aac8cc3a148aab60cba08931dd818`. Its first frame was checked under Xvfb; clicks and keys were not driven natively.
